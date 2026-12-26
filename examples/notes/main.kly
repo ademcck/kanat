@@ -1,7 +1,7 @@
 // A notebook with accounts. Run it and open http://localhost:8080
-import web
-import web.accounts
-import web.data
+import kanat
+import kanat.accounts
+import kanat.data
 
 struct Note { id: int, text: str, at: str }
 
@@ -11,7 +11,7 @@ data.migrate(db, [
     "create table notes (id integer primary key, user int not null references users(id) on delete cascade, text text not null, at text not null)"
 ])?
 
-let mut app = web.app("Notebook", dev: env.get("LIVE") == none)
+let mut app = kanat.app("Notebook", dev: env.get("LIVE") == none)
 app.about = "A small place for your notes."
 app.secret = env.get("SECRET") or ""
 app.languages = ["en", "tr"]
@@ -21,12 +21,12 @@ users.add(mut app)
 app.before(req => users.know(req)?)
 app.before(req => users.need(req)?, path: "/notes")
 
-app.get("/", req => web.page("home"))
+app.get("/", req => kanat.page("home"))
 app.get("/notes", req => {
     let me = req.get("user").get("id").to_int() or 0
     let word = "%{req.query("word")}%"
     let notes: List<Note> = db.query("select id, text, at from notes where user = {me} and text like {word} order by id desc")?
-    return web.page("notes").with("notes", notes).with("word", req.query("word"))
+    return kanat.page("notes").with("notes", notes).with("word", req.query("word"))
 })
 app.post("/notes", req => {
     let me = req.get("user").get("id").to_int() or 0
@@ -35,13 +35,13 @@ app.post("/notes", req => {
         let now = date.utc().iso()
         db.run("insert into notes (user, text, at) values ({me}, {form.get("text")}, {now})")?
     } else { req.session.flash(form.errors["text"], "error") }
-    return web.redirect("/notes")
+    return kanat.redirect("/notes")
 })
 app.post("/notes/:id/delete", req => {
     let me = req.get("user").get("id").to_int() or 0
     let id = req.id()?
     let gone = db.run("delete from notes where id = {id} and user = {me}")?
-    if gone == 0 { return web.not_found() }
-    return web.redirect("/notes")
+    if gone == 0 { return kanat.not_found() }
+    return kanat.redirect("/notes")
 })
 app.serve(8080)?

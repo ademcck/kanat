@@ -1,12 +1,12 @@
-# web, a framework for Kolay
+# Kanat, a web framework for Kolay
 
 Build websites, apps and APIs in [Kolay](https://github.com/ademcck/kolaylang). One `kolay add`, no build step, no JavaScript tools.
 
 ```
-import web
+import kanat
 
-let mut app = web.app("Hello", dev: true)
-app.get("/", req => web.text("Hello {req.query("name", "world")}!"))
+let mut app = kanat.app("Hello", dev: true)
+app.get("/", req => kanat.text("Hello {req.query("name", "world")}!"))
 app.serve(8080)?
 ```
 
@@ -24,10 +24,10 @@ app.serve(8080)?
 ## Install
 
 ```sh
-kolay add ademcck/kolay-web --allow files,net
+kolay add ademcck/kanat --allow files,net
 ```
 
-It needs `files` for templates and static files, and `net` to answer requests. While this repository is private, clone it and add the folder: `kolay add ../kolay-web`.
+It needs `files` for templates and static files, and `net` to answer requests. While this repository is private, clone it and add the folder: `kolay add ../kanat`.
 
 It works with Kolay 0.8 or newer.
 
@@ -44,10 +44,10 @@ Requests per second on one machine with 4 cores, with the load generator (`wrk -
 | | |
 |---|---|
 | Kolay's `http.serve` alone, a fixed text | 177,000 |
-| `web`, a fixed text with all headers | 115,000 |
-| `web`, a static file | 130,000 |
-| `web`, a page from a template with a layout and a list | 75,000 |
-| `web`, the ready documentation page with all its parts | 22,000 |
+| `kanat`, a fixed text with all headers | 115,000 |
+| `kanat`, a static file | 130,000 |
+| `kanat`, a page from a template with a layout and a list | 75,000 |
+| `kanat`, the ready documentation page with all its parts | 22,000 |
 
 ## What is not there yet
 

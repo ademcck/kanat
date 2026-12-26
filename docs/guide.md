@@ -9,18 +9,16 @@
 ```sh
 kolay new mysite
 cd mysite
-kolay add ademcck/kolay-web --allow files,net
+kolay add ademcck/kanat --allow files,net
 ```
 
 ```
-import web
+import kanat
 
-let mut app = web.app("My site", dev: true)
-app.get("/", req => web.page("home").with("name", "Ada"))
+let mut app = kanat.app("My site", dev: true)
+app.get("/", req => kanat.page("home").with("name", "Ada"))
 app.serve(8080)?
 ```
-
-Do not name a folder or file of your own `web`: next to `import web.markdown` it is hard to tell which one is meant. `site/` or `pages/` read better.
 
 `templates/home.html`:
 
@@ -56,7 +54,7 @@ What `req` knows: `method`, `path`, `param(name)`, `id()`, `query(name, default)
 Something that should happen before many handlers:
 
 ```
-app.before(req => if is_closed() { web.error(503) } else { none })
+app.before(req => if is_closed() { kanat.error(503) } else { none })
 app.before(req => users.need(req)?, path: "/admin")     // only for /admin and what is under it
 app.after((req, res) => res.with_header("X-Powered-By", "Kolay"))
 ```
@@ -67,12 +65,12 @@ app.after((req, res) => res.with_header("X-Powered-By", "Kolay"))
 
 | | |
 |---|---|
-| `web.page("home")` | a template, with `.with(name, value)` for each value |
-| `web.data(value)` | any value as json |
-| `web.text("...")`, `web.markup("<p>...")` | text, or html that is already safe |
-| `web.redirect("/notes")`, `web.moved("/new")` | another address, for now or for good |
-| `web.file(bytes, "image/png")` | bytes; with `name:` they are saved as a file |
-| `web.not_found()`, `web.error(403)`, `web.nothing()` | an error page, or an answer without content |
+| `kanat.page("home")` | a template, with `.with(name, value)` for each value |
+| `kanat.data(value)` | any value as json |
+| `kanat.text("...")`, `kanat.markup("<p>...")` | text, or html that is already safe |
+| `kanat.redirect("/notes")`, `kanat.moved("/new")` | another address, for now or for good |
+| `kanat.file(bytes, "image/png")` | bytes; with `name:` they are saved as a file |
+| `kanat.not_found()`, `kanat.error(403)`, `kanat.nothing()` | an error page, or an answer without content |
 
 All of them have `.with_status(201)`, `.with_header(name, value)`, `.with_cookie(name, value, days: 30)` and `.cached(60)`.
 
@@ -170,11 +168,11 @@ app.post("/signup", req => {
         "password": "required password min:8",
         "again": "required password same:password"
     ])
-    if !form.is_ok() { return web.page("signup", 422).with("form", form) }
+    if !form.is_ok() { return kanat.page("signup", 422).with("form", form) }
     let user: NewUser = form.to()?
     ...
     req.session.flash("Welcome!")
-    return web.redirect("/")
+    return kanat.redirect("/")
 })
 ```
 
@@ -203,8 +201,8 @@ A session is an encrypted cookie. Nobody can read or change it, and the server k
 ## Accounts
 
 ```
-import web.accounts
-import web.data
+import kanat.accounts
+import kanat.data
 
 let db = data.open("site.db")?
 let users = accounts.open(db, home: "/notes")?
@@ -219,7 +217,7 @@ In a template write `if="user or none"` when nobody may be signed in. `users.cur
 ## Database
 
 ```
-import web.data
+import kanat.data
 
 let db = data.open("site.db")?
 data.migrate(db, [
@@ -240,7 +238,7 @@ app.folder("/learn", "docs")?
 
 `docs/index.md` is `/learn`, `docs/02-lists.md` is `/learn/lists`. The number only sorts. At the top of a file there may be settings: `title`, `about` and `date`. The page is the template `docs`, or the one you name. It gets `doc` (`title`, `about`, `html`, `toc`), `nav`, `previous` and `next`.
 
-`code: (text, lang) => ...` colors code: give html, or `none` to leave it. `trusted: true` allows html in the files. Single texts are read with `import web.markdown` and `markdown.read(text).html`. Without `trusted` this is safe for texts from visitors too.
+`code: (text, lang) => ...` colors code: give html, or `none` to leave it. `trusted: true` allows html in the files. Single texts are read with `import kanat.markdown` and `markdown.read(text).html`. Without `trusted` this is safe for texts from visitors too.
 
 ## Machines and AI models
 
@@ -256,7 +254,7 @@ app.url = "https://example.com"
 app.list("/about", "About us", "Who we are")
 app.list_all(() => {
     let posts: List<Post> = db.query("select * from posts")?
-    return posts.map(p => web.Entry(path: "/blog/{p.id}", title: p.title, date: p.date))
+    return posts.map(p => kanat.Entry(path: "/blog/{p.id}", title: p.title, date: p.date))
 })
 app.signals = "search=yes, ai-input=yes, ai-train=no"     // your wishes, in robots.txt
 ```
@@ -313,7 +311,7 @@ The handler does not change. It answers with the whole page, and the browser tak
 
 If a page needs something from elsewhere, allow it: `app.allow("img-src", "https://pictures.example.com")`. For an API that other sites may call from the browser: `app.share("/api", ["https://other.example"])`.
 
-`web.is_local(link)` tells if an address from outside, such as `?next=`, stays on your site.
+`kanat.is_local(link)` tells if an address from outside, such as `?next=`, stays on your site.
 
 ## Speed
 
@@ -326,8 +324,8 @@ If a page needs something from elsewhere, allow it: `app.allow("img-src", "https
 Anything that takes the app can be a plugin, also in a package of its own:
 
 ```
-pub fn add_shop(mut app: web.App) {
-    app.get("/shop", req => web.page("shop"))
+pub fn add_shop(mut app: kanat.App) {
+    app.get("/shop", req => kanat.page("shop"))
     app.filter("money", (x, args) => json.value("{(x.to_float() or 0.0).format(2)} €"))
 }
 ```
@@ -350,7 +348,7 @@ test "the start page" {
 ## Going live
 
 ```
-let mut app = web.app("My site")                 // without dev
+let mut app = kanat.app("My site")                 // without dev
 app.url = "https://example.com"
 app.secret = env.get("SECRET")?                  // made once with: print(crypto.token())
 app.ip_header = "x-forwarded-for"                // only behind a proxy that writes it
@@ -358,4 +356,4 @@ app.limit("/login", 20)
 app.serve(8080)?
 ```
 
-`kolay build main.kly` makes a single program. Put it on the server together with `templates`, `static` and `texts`, and start it in that folder. Let a proxy such as Caddy or nginx stand in front of it for https, or give `serve` the text of a certificate with `certificate:` and `host: "0.0.0.0"`. `/_web/health` answers `ok` for a monitor.
+`kolay build main.kly` makes a single program. Put it on the server together with `templates`, `static` and `texts`, and start it in that folder. Let a proxy such as Caddy or nginx stand in front of it for https, or give `serve` the text of a certificate with `certificate:` and `host: "0.0.0.0"`. `/_kanat/health` answers `ok` for a monitor.

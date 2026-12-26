@@ -132,7 +132,7 @@ pub fn check(sent: Map<str, str>, rules: Map<str, str>, say: fn(str, str) -> str
                 "pattern" => !re.matches("^(?:{given})$", v)
                 "required" | "bool" | "password" | "text" => false
                 _ => {
-                    stop("web: there is no rule '{rule}' for the field '{name}'")
+                    stop("kanat: there is no rule '{rule}' for the field '{name}'")
                     false
                 }
             }

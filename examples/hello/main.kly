@@ -1,5 +1,5 @@
-import web
+import kanat
 
-let mut app = web.app("Hello", dev: true)
-app.get("/", req => web.text("Hello {req.query("name", "world")}!"))
+let mut app = kanat.app("Hello", dev: true)
+app.get("/", req => kanat.text("Hello {req.query("name", "world")}!"))
 app.serve(8080)?

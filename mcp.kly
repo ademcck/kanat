@@ -14,7 +14,7 @@ fn object(pairs: List<(str, json.Value)>) -> json.Value {
 
 /// 'values': "word" is a text that is needed, "most:int?" a number that may be missing
 pub fn tool(name: str, about: str, values: Map<str, str>, changes: bool) -> Tool {
-    if !re.matches(r"^[A-Za-z0-9_.-]{1,64}$", name) { stop("web: '{name}' cannot be the name of a tool, use letters, digits and _") }
+    if !re.matches(r"^[A-Za-z0-9_.-]{1,64}$", name) { stop("kanat: '{name}' cannot be the name of a tool, use letters, digits and _") }
     let mut fields: Map<str, json.Value> = [:]
     let mut needed: List<str> = []
     for k, text in values {
@@ -25,7 +25,7 @@ pub fn tool(name: str, about: str, values: Map<str, str>, changes: bool) -> Tool
             "float" => "number"
             "bool" => "boolean"
             other => {
-                stop("web: the tool '{name}' has a value of the unknown kind '{other}', there are text, int, float and bool")
+                stop("kanat: the tool '{name}' has a value of the unknown kind '{other}', there are text, int, float and bool")
                 ""
             }
         }

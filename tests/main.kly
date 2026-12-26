@@ -1,15 +1,15 @@
 // Run it in this folder: kolay test main.kly
-import web
-import web.accounts
-import web.data
-import web.markdown
-import web.render
-import web.template
+import kanat
+import kanat.accounts
+import kanat.data
+import kanat.markdown
+import kanat.render
+import kanat.template
 
 struct Note { id: int, text: str }
 
-fn site() -> web.Site! {
-    let mut app = web.app("Notes")
+fn site() -> kanat.Site! {
+    let mut app = kanat.app("Notes")
     app.about = "Small notes"
     app.secret = "0123456789012345678901234567890123456789"
     app.languages = ["en", "tr"]
@@ -18,29 +18,29 @@ fn site() -> web.Site! {
     app.ip_header = "x-forwarded-for"
     app.limit("/limited", 2)
     let notes: Shared<List<Note>> = Shared([Note(id: 1, text: "a <b>")])
-    app.get("/", req => web.page("home").with("name", req.query("name", "you")).with("notes", notes.get()))
+    app.get("/", req => kanat.page("home").with("name", req.query("name", "you")).with("notes", notes.get()))
     app.post("/notes", req => {
         let form = req.check(["text": "required max:20"])
-        if !form.is_ok() { return web.data(form.errors, 422) }
+        if !form.is_ok() { return kanat.data(form.errors, 422) }
         notes.with(mut l => l.push(Note(id: l.len() + 1, text: form.get("text"))))
         req.session.flash("Saved")
-        return web.redirect("/")
+        return kanat.redirect("/")
     })
-    app.get("/notes/new", req => web.text("new"))
+    app.get("/notes/new", req => kanat.text("new"))
     app.get("/notes/:id", req => {
         let id = req.id()?
         let all = notes.get()
-        let i = all.position(n => n.id == id) or return web.not_found()
-        return web.data(all[i])
+        let i = all.position(n => n.id == id) or return kanat.not_found()
+        return kanat.data(all[i])
     })
-    app.get("/files/*path", req => web.text(req.param("path")))
-    app.get("/limited", req => web.text("ok"))
+    app.get("/files/*path", req => kanat.text(req.param("path")))
+    app.get("/limited", req => kanat.text("ok"))
     app.get("/boom", req => { fail "secret detail" })
-    app.get("/kept", req => web.page("home").with("name", crypto.token(900)).with("notes", notes.get()).cached(60))
-    app.get("/api/shared", req => web.data([1]))
-    app.post("/api/shared", req => web.data([2]))
+    app.get("/kept", req => kanat.page("home").with("name", crypto.token(900)).with("notes", notes.get()).cached(60))
+    app.get("/api/shared", req => kanat.data([1]))
+    app.post("/api/shared", req => kanat.data([2]))
     app.share("/api", ["https://friend.example"])
-    app.before(req => if req.path == "/closed" { web.redirect("/login") } else { none })
+    app.before(req => if req.path == "/closed" { kanat.redirect("/login") } else { none })
     app.after((req, res) => res.with_header("X-After", "yes"))
     app.folder("/learn", "pages")?
     app.tool("add", "Adds two", ["a:int": "one", "b:int?": "two"], c => "{c.int("a") + c.int("b", 1)}")
@@ -191,7 +191,7 @@ test "for machines" {
     assert(s.ask("GET", "/llms-full.txt").body.contains("More words"))
     assert(s.ask("GET", "/feed.xml").body.contains("<updated>2026-12-01T00:00:00"))
 }
-fn call(s: web.Site, method: str, params: str, name: str = "", modern: bool = true) -> http.Response {
+fn call(s: kanat.Site, method: str, params: str, name: str = "", modern: bool = true) -> http.Response {
     if !modern { return s.ask("POST", "/mcp", body: "\{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"{method}\",\"params\":{params}}") }
     let meta = "\"_meta\":\{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}"
     let all = if params == r"{}" { "\{{meta}}" } else { "{params.slice(0, params.len() - 1)},{meta}}" }
@@ -230,15 +230,15 @@ test "markdown" {
 test "accounts" {
     let db = sqlite.open(":memory:")?
     let users = accounts.open(db, home: "/home")?
-    let mut app = web.app("A")
+    let mut app = kanat.app("A")
     app.log = false
     app.secret = crypto.token()
     app.languages = ["en", "tr"]
     users.add(mut app)
     app.before(req => users.need(req)?, path: "/home")
     app.before(req => users.need(req, role: "admin")?, path: "/admin")
-    app.get("/home", req => web.text(req.get("user").get("email").to_text() or ""))
-    app.get("/admin", req => web.text("secret"))
+    app.get("/home", req => kanat.text(req.get("user").get("email").to_text() or ""))
+    app.get("/admin", req => kanat.text("secret"))
     let s = app.ready()?
     assert(head(s.ask("GET", "/home"), "Location") == "/login?next=%2Fhome")
     assert(s.ask("POST", "/signup", form: ["email": "a@b.co", "password": "short"]).body.contains("At least 8 characters"))

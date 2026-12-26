@@ -1,4 +1,4 @@
-// A web framework for Kolay. Start with: let mut app = web.app("My site")
+// A web framework for Kolay. Start with: let mut app = kanat.app("My site")
 import render
 import template
 import markdown
@@ -84,7 +84,7 @@ pub struct Session {
 
 // ---------------------------------------------------------------- answers
 
-/// What a handler gives back. Make it with web.page, web.text, web.data, web.redirect and the others.
+/// What a handler gives back. Make it with kanat.page, kanat.text, kanat.data, kanat.redirect and the others.
 pub struct Res {
     status: int = 200
     body: str = ""
@@ -98,7 +98,7 @@ pub struct Res {
     keep: int = 0
     cookies: List<(str, str, int)> = []
 
-    /// Gives the template a value: web.page("home").with("notes", notes)
+    /// Gives the template a value: kanat.page("home").with("notes", notes)
     fn with<T>(self, name: str, value: T) -> Res {
         let mut out = self.clone()
         out.values[name] = json.value(value)
@@ -139,7 +139,7 @@ pub fn page(name: str, status: int = 200) -> Res => Res(template: name, status: 
 pub fn markup(body: str, status: int = 200) -> Res => Res(body: body, status: status, headers: ["Content-Type": "text/html; charset=utf-8"])
 /// Plain text.
 pub fn text(body: str, status: int = 200) -> Res => Res(body: body, status: status, headers: ["Content-Type": "text/plain; charset=utf-8"])
-/// Any value as json: web.data(notes)
+/// Any value as json: kanat.data(notes)
 pub fn data<T>(value: T, status: int = 200) -> Res => Res(body: json.stringify(value), status: status, headers: ["Content-Type": "application/json"])
 /// Sends the browser to another address.
 pub fn redirect(to: str) -> Res => Res(status: 303, headers: ["Location": to])
@@ -153,7 +153,7 @@ pub fn file(content: List<byte>, kind: str, name: str = "") -> Res {
 }
 /// An answer without content.
 pub fn nothing() -> Res => Res(status: 204)
-/// An error page with this number: web.error(403)
+/// An error page with this number: kanat.error(403)
 pub fn error(status: int, message: str = "") -> Res => Res(status: status, template: "error", values: ["message": json.value(message)])
 pub fn not_found() -> Res => error(404)
 /// Is it an address on this site? Ask this before sending somebody to an address that came from outside, such as ?next=
@@ -227,7 +227,7 @@ pub struct App {
     /// A finished page may be shown inside other sites
     frames: bool = false
 
-    /// Binds a function to an address: app.get("/notes/:id", req => web.page("note")). ':id' stands for one part, '*rest' for everything after it.
+    /// Binds a function to an address: app.get("/notes/:id", req => kanat.page("note")). ':id' stands for one part, '*rest' for everything after it.
     fn get(mut self, path: str, take run: fn(Req) -> Res!) => self.route("GET", path, run)
     fn post(mut self, path: str, take run: fn(Req) -> Res!) => self.route("POST", path, run)
     fn put(mut self, path: str, take run: fn(Req) -> Res!) => self.route("PUT", path, run)
@@ -235,8 +235,8 @@ pub struct App {
     fn delete(mut self, path: str, take run: fn(Req) -> Res!) => self.route("DELETE", path, run)
     /// The same for any method.
     fn route(mut self, method: str, path: str, take run: fn(Req) -> Res!) {
-        if !path.starts_with("/") { stop("web: the address '{path}' has to start with /") }
-        if self.routes.any(r => r.method == method && r.path == path) { stop("web: {method} {path} is there twice") }
+        if !path.starts_with("/") { stop("kanat: the address '{path}' has to start with /") }
+        if self.routes.any(r => r.method == method && r.path == path) { stop("kanat: {method} {path} is there twice") }
         self.routes.push(Route(method: method, path: path, parts: parts(path), run: run))
     }
     /// Runs before the handlers of addresses that start with 'path'. If it gives an answer, the handler is not called: app.before(req => none)
@@ -295,21 +295,21 @@ pub struct App {
     /// Reads all files and gives the finished site. Tests use it without a port: site.ask("GET", "/")
     fn ready(take self) -> Site! {
         let mut app = self
-        if app.secret != "" && app.secret.len() < 32 { fail "web: 'secret' is too short, it needs at least 32 characters. crypto.token() makes a good one" }
-        if !app.limits.is_empty() && app.ip_header == "" && !app.dev { fail "web: app.limit needs to know who asks. Set app.ip_header to the header that your proxy fills, such as \"x-forwarded-for\"" }
+        if app.secret != "" && app.secret.len() < 32 { fail "kanat: 'secret' is too short, it needs at least 32 characters. crypto.token() makes a good one" }
+        if !app.limits.is_empty() && app.ip_header == "" && !app.dev { fail "kanat: app.limit needs to know who asks. Set app.ip_header to the header that your proxy fills, such as \"x-forwarded-for\"" }
         app.url = app.url.trim_end("/")
         let fixed = app.secret != ""
         let key = session_key(if fixed { app.secret } else { crypto.token() })
         let files = assets.load(app.static)?
         let mut views = render.Views(filters: app.filters.clone(), assets: files.names(), texts: read_texts(app.texts)?)
-        for name, text in kit.templates() { views.kit[name] = template.read("web/{name}.html", text, views.assets)? }
+        for name, text in kit.templates() { views.kit[name] = template.read("kanat/{name}.html", text, views.assets)? }
         read_templates(app.templates, mut views)?
         app.routes.sort_by(r => weight(r.parts))
         return Site(app: app, views: views, files: files, key: key, fixed: fixed, started: crypto.token(6))
     }
 }
 
-/// Starts a site: let mut app = web.app("My site")
+/// Starts a site: let mut app = kanat.app("My site")
 pub fn app(name: str, dev: bool = false) -> App => App(name: name, dev: dev, policy: [
     "default-src": "'self'", "script-src": "'self'", "style-src": "'self'", "style-src-attr": "'unsafe-inline'", "img-src": "'self' data:",
     "object-src": "'none'", "base-uri": "'self'", "form-action": "'self'"
@@ -320,11 +320,11 @@ fn repeat(seconds: float, take run: fn() -> void!) {
         time.sleep(seconds)
         match run() {
             ok(_) => {}
-            err(e) => log.error("web: a job failed: {e}")
+            err(e) => log.error("kanat: a job failed: {e}")
         }
     }
 }
-fn session_key(secret: str) -> str => base64.encode_bytes(bytes.from_hex(hash.hmac(secret, "kolay web session 1")) or [], url: true).trim_end("=")
+fn session_key(secret: str) -> str => base64.encode_bytes(bytes.from_hex(hash.hmac(secret, "kanat session 1")) or [], url: true).trim_end("=")
 fn parts(path: str) -> List<str> => path.strip("/").split("/")
 /// Fixed parts are tried before ':name', and '*rest' comes last.
 fn weight(parts: List<str>) -> str => parts.map(p => if p.starts_with("*") { "2" } else if p.starts_with(":") { "1" } else { "0" }).join("")
@@ -354,7 +354,7 @@ fn read_templates(dir: str, mut views: render.Views) -> void! {
     for f in fs.walk(dir)? {
         if !f.ends_with(".html") { continue }
         let name = path.relative(f, dir).replace("\\", "/").remove_suffix(".html")
-        // Folders only sort the files: templates/parts/card.html is <Card>, and web.page("parts/card") works too.
+        // Folders only sort the files: templates/parts/card.html is <Card>, and kanat.page("parts/card") works too.
         let t = template.read("{name}.html", fs.read(f)?, views.assets)?
         let short = path.name(name)
         if short != name && !views.own.contains(short) { views.own[short] = t.clone() }
@@ -386,7 +386,7 @@ fn read_folder(base: str, dir: str, take code: fn(str, str) -> str?, trusted: bo
         let address = if name == "index" { if base == "" { "/" } else { base } } else { "{base}/{name}" }
         out.push(Doc(path: address, title: if d.title == "" { name.capitalize() } else { d.title }, about: d.meta.get("about") or d.meta.get("description") or "", date: d.meta.get("date") or "", html: d.html, source: d.source, toc: d.toc.clone()))
     }
-    if out.is_empty() { fail "web: there are no .md files in '{dir}'" }
+    if out.is_empty() { fail "kanat: there are no .md files in '{dir}'" }
     return out
 }
 fn show_doc(docs: List<Doc>, path: str, template: str) -> Res {
@@ -434,7 +434,7 @@ pub struct Site {
     fn answer(self, raw: http.Request) -> http.Response {
         let start = time.clock()
         let (res, note) = self.whole(raw)
-        if self.app.log && !raw.path.starts_with("/_web/") {
+        if self.app.log && !raw.path.starts_with("/_kanat/") {
             let line = "{raw.method} {raw.path} {res.status} {((time.clock() - start) * 1000.0).format(1)} ms{note}"
             if res.status >= 500 { log.error(line) } else { log.info(line) }
         }
@@ -473,7 +473,7 @@ pub struct Site {
                 match self.finish(req, error(status, told), want) {
                     ok(r) => return (self.guarded(r, raw), note)
                     err(other) => {
-                        log.error("web: the error page failed too: {other}")
+                        log.error("kanat: the error page failed too: {other}")
                         return (self.guarded(http.Response(body: "error {status}", status: status), raw), note)
                     }
                 }
@@ -541,8 +541,8 @@ pub struct Site {
                 "/feed.xml" => return http.Response(body: feeds.atom(self.app.name, self.app.about, self.app.url, self.entries()?), headers: ["Content-Type": "application/atom+xml; charset=utf-8"])
                 "/llms.txt" => return plain_text(feeds.llms(self.app.name, self.app.about, self.app.url, self.entries()?, !self.app.tools.is_empty(), self.app.routes.any(r => r.path == "/llms-full.txt")))
                 "/llms-full.txt" => return plain_text(self.everything()?)
-                "/_web/health" => return plain_text("ok")
-                "/_web/live" if self.app.dev => return plain_text("{self.started} {newest([self.app.templates, self.app.static, self.app.texts])}")
+                "/_kanat/health" => return plain_text("ok")
+                "/_kanat/live" if self.app.dev => return plain_text("{self.started} {newest([self.app.templates, self.app.static, self.app.texts])}")
                 _ => {}
             }
         }
@@ -613,7 +613,7 @@ pub struct Site {
             headers["Content-Security-Policy"] = self.csp(shown.scripts, shown.styles)
             if req.method == "GET" && res.status == 200 {
                 headers["Link"] = "<{encoded(feeds.markdown_path(req.path))}>; rel=\"alternate\"; type=\"text/markdown\""
-                if self.app.preload { headers["Speculation-Rules"] = "\"/_web/rules.json\"" }
+                if self.app.preload { headers["Speculation-Rules"] = "\"/_kanat/rules.json\"" }
             }
         }
         let kind = headers.get("Content-Type") or ""
@@ -627,7 +627,7 @@ pub struct Site {
                 if self.app.url != "" { headers["Link"] = "<{self.app.url}{encoded(req.path)}>; rel=\"canonical\"" } else { headers.remove("Link") }
             } else {
                 if !headers.contains("Content-Security-Policy") { headers["Content-Security-Policy"] = self.csp([], []) }
-                if self.app.dev && body.contains("</body>") { body = body.replace("</body>", "<script src=\"/_web/dev.js\"></script></body>") }
+                if self.app.dev && body.contains("</body>") { body = body.replace("</body>", "<script src=\"/_kanat/dev.js\"></script></body>") }
             }
         }
         let mut cookies = res.cookies.map(c => cookie(c.0, c.1, if c.2 == 0 { none } else { c.2 * 86400 }, !self.app.dev))
@@ -738,7 +738,7 @@ pub struct Site {
 
     /// A file from the static folder. /static/self.app.css and /self.app.css are the same file, the second form is for favicon.ico and the like.
     fn static(self, raw: http.Request) -> http.Response? {
-        if self.app.dev && !raw.path.starts_with("/_web/") {
+        if self.app.dev && !raw.path.starts_with("/_kanat/") {
             let fresh = assets.load(self.app.static) or return none
             return self.static_from(fresh, raw)
         }
@@ -793,16 +793,16 @@ pub struct Site {
         let mut values = s.values.get()
         values.remove("_until")
         if values.is_empty() { return cookie(self.session_name(), "", 0, !self.app.dev) }
-        if !self.fixed { log.warn("web: app.secret is not set, so sessions end when the program is started again") }
+        if !self.fixed { log.warn("kanat: app.secret is not set, so sessions end when the program is started again") }
         let age = self.app.session_days * 86400
         values["_until"] = json.Value.float(time.now() + float(age))
         let text = crypto.encrypt(json.stringify(values), self.key) or ""
         if text == "" {
-            log.error("web: the session could not be encrypted")
+            log.error("kanat: the session could not be encrypted")
             return none
         }
         if text.len() > 3800 {
-            log.error("web: the session is too large for a cookie. Keep only small things in it, such as the id of the user")
+            log.error("kanat: the session is too large for a cookie. Keep only small things in it, such as the id of the user")
             return none
         }
         return cookie(self.session_name(), text, age, !self.app.dev)
@@ -849,7 +849,7 @@ fn asset(a: assets.Asset, path: str, forever: bool, raw: http.Request) -> http.R
     let mark = "\"{a.hash}\""
     let mut out = http.Response(headers: ["Content-Type": a.kind, "ETag": mark, "Cache-Control": if forever { "public, max-age=31536000, immutable" } else { "no-cache" }])
     if a.kind == "image/svg+xml" { out.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:" }
-    if path == "/_web/rules.json" { out.headers["Content-Type"] = "application/speculationrules+json" }
+    if path == "/_kanat/rules.json" { out.headers["Content-Type"] = "application/speculationrules+json" }
     if !a.packed.is_empty() || !a.brotli.is_empty() { out.headers["Vary"] = "Accept-Encoding" }
     if same_mark(raw.header("if-none-match"), mark) { return unchanged(out) }
     if raw.header("range") != none {
@@ -884,7 +884,7 @@ fn http_name(status: int) -> str => match status {
     _ => "Error"
 }
 fn cookie(name: str, value: str, age: int?, secure: bool) -> str {
-    if !re.matches(r"^[A-Za-z0-9_.-]+$", name) { stop("web: '{name}' cannot be the name of a cookie") }
+    if !re.matches(r"^[A-Za-z0-9_.-]+$", name) { stop("kanat: '{name}' cannot be the name of a cookie") }
     let keep = if let a = age { "; Max-Age={a}" } else { "" }
     return "{name}={url.encode(value)}; Path=/; HttpOnly; SameSite=Lax{keep}{if secure { "; Secure" } else { "" }}"
 }

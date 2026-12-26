@@ -1,38 +1,38 @@
-# The package `web` for language models
+# The package Kanat (`kanat`) for language models
 
 A web framework for the language Kolay. Read [Kolay for language models](https://github.com/ademcck/kolaylang/blob/main/docs/llm.md) first. If something is not in this file, look into `docs/guide.md`, do not guess from Flask, Django or Express.
 
 ```
-import web
-import web.accounts        // only if you need them
-import web.data
-import web.markdown
+import kanat
+import kanat.accounts        // only if you need them
+import kanat.data
+import kanat.markdown
 
 struct Note { id: int, text: str }
 
 let db = data.open("site.db")?
 data.migrate(db, ["create table notes (id integer primary key, text text not null)"])?
 
-let mut app = web.app("Notes", dev: true)          // dev: false when live
+let mut app = kanat.app("Notes", dev: true)          // dev: false when live
 app.url = "https://example.com"
 app.secret = env.get("SECRET") or ""               // at least 32 characters
 
 app.get("/", req => {
     let notes: List<Note> = db.query("select * from notes order by id desc")?
-    return web.page("home").with("notes", notes)   // templates/home.html
+    return kanat.page("home").with("notes", notes)   // templates/home.html
 })
 app.post("/notes", req => {
     let form = req.check(["text": "required max:500"])
-    if !form.is_ok() { return web.page("home", 422).with("form", form).with("notes", [""]) }
+    if !form.is_ok() { return kanat.page("home", 422).with("form", form).with("notes", [""]) }
     db.run("insert into notes (text) values ({form.get("text")})")?
     req.session.flash("Saved")
-    return web.redirect("/")
+    return kanat.redirect("/")
 })
 app.get("/notes/:id", req => {
     let id = req.id()?
     let note: Note? = db.one("select * from notes where id = {id}")?
-    let found = note or return web.not_found()
-    return web.data(found)
+    let found = note or return kanat.not_found()
+    return kanat.data(found)
 })
 app.serve(8080)?
 ```
@@ -53,8 +53,8 @@ app.serve(8080)?
 
 Rules:
 
-- A handler takes `req` and returns a `web.Res`. It can use `?` and `fail`. `fail "404: text"` chooses the status.
-- `web.page(name, status)`, `web.data(value)`, `web.text`, `web.markup`, `web.redirect`, `web.moved`, `web.file(bytes, kind, name:)`, `web.error(status, message)`, `web.not_found()`, `web.nothing()`. Then `.with(name, value)`, `.with_status`, `.with_header(name, value)`, `.with_cookie(name, value, days:)`, `.with_markdown(text)`, `.cached(seconds)`. There is no `web.json` and no `web.html`.
+- A handler takes `req` and returns a `kanat.Res`. It can use `?` and `fail`. `fail "404: text"` chooses the status.
+- `kanat.page(name, status)`, `kanat.data(value)`, `kanat.text`, `kanat.markup`, `kanat.redirect`, `kanat.moved`, `kanat.file(bytes, kind, name:)`, `kanat.error(status, message)`, `kanat.not_found()`, `kanat.nothing()`. Then `.with(name, value)`, `.with_status`, `.with_header(name, value)`, `.with_cookie(name, value, days:)`, `.with_markdown(text)`, `.cached(seconds)`. There is no `kanat.json` and no `kanat.html`.
 - `req`: `method`, `path`, `lang`, `ip`, `param(name)`, `id()?`, `query(name, default)`, `header(name)`, `body()`, `form()`, `files()`, `cookie(name)`, `check(rules)`, `set(name, value)`, `get(name)`, `session`, `wants_json()`.
 - `req.session`: `set`, `get` (a `json.Value`), `text`, `remove`, `clear`, `flash(message, kind)`.
 - `form`: `is_ok()`, `get(name)`, `errors`, `problem(name, message)` (needs `let mut form`), `to()?` into a struct. Rules: `required email url int float bool min: max: same: one: pattern: password`.

@@ -19,12 +19,12 @@ const PAGE = r"""<!doctype html>
 <meta name="twitter:card" content="{if image { "summary_large_image" } else { "summary" }}">
 <meta if="hidden" name="robots" content="noindex">
 <meta name="color-scheme" content="light dark">
-<link rel="icon" href="{icon or "/_web/icon.svg"}">
+<link rel="icon" href="{icon or "/_kanat/icon.svg"}">
 <link rel="alternate" type="application/atom+xml" href="/feed.xml" title="{site.name}">
-<link if="!plain" rel="stylesheet" href="/_web/web.css">
+<link if="!plain" rel="stylesheet" href="/_kanat/kanat.css">
 <link for="s in styles or none" rel="stylesheet" href="{asset(s)}">
 <link if="style" rel="stylesheet" href="{asset(style or "")}">
-<script src="/_web/web.js" defer></script>
+<script src="/_kanat/kanat.js" defer></script>
 <script if="script" src="{asset(script or "")}" defer></script>
 <script if="facts" type="application/ld+json" json="{facts}"></script>
 <slot name="head"/>
@@ -84,8 +84,8 @@ pub fn templates() -> Map<str, str> => [
     "error": r"""<Page title="{title}" hidden><Nav slot="top"/><div class="wrap errorpage"><p class="big">{status}</p><h1>{title}</h1><pre if="message">{message}</pre><Button href="/">{t("error.home")}</Button></div></Page>"""
 ]
 
-const CSS = r"""/* Kolay web. Everything is in a layer, so any rule of your own wins. Change the colors by setting the variables on :root. */
-@layer web{
+const CSS = r"""/* Kanat. Everything is in a layer, so any rule of your own wins. Change the colors by setting the variables on :root. */
+@layer kanat{
 :root{color-scheme:light dark;--hue:250;--accent:light-dark(oklch(.5 .2 var(--hue)),oklch(.78 .14 var(--hue)));--on-accent:light-dark(#fff,#0b0b10);--bg:light-dark(#fff,#0f1014);--bg2:light-dark(#f6f6f8,#17181e);--fg:light-dark(#16171d,#ececf1);--fg2:light-dark(#5b5d6b,#a2a4b3);--line:light-dark(#e3e3e9,#2a2c36);--good:light-dark(#17723b,#6fd694);--bad:light-dark(#b3261e,#ff9b92);--warn:light-dark(#8a5a00,#f0c261);--radius:.7rem;--wrap:70rem;--font:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,"Cascadia Code",Consolas,monospace}
 [data-theme=light]{color-scheme:light}[data-theme=dark]{color-scheme:dark}
 @view-transition{navigation:auto}::view-transition{pointer-events:none}::view-transition-group(*){animation-duration:.12s}
@@ -126,7 +126,7 @@ code,pre{font-family:var(--mono);font-size:.92em}:not(pre)>code{background:var(-
 }
 """
 
-const JS = r"""// Kolay web. Pages work without this file, it only makes them smoother.
+const JS = r"""// Kanat. Pages work without this file, it only makes them smoother.
 // <a data-swap="#list"> and <form data-swap="#list">: only that part of the page is exchanged.
 // data-every="5" on an element with an id: it is fetched again every 5 seconds.
 (() => {
@@ -200,7 +200,7 @@ const DEV = r"""// While you work on the site: loads the page again when a file 
   let last
   const look = async () => {
     try {
-      const now = await (await fetch("/_web/live", { cache: "no-store" })).text()
+      const now = await (await fetch("/_kanat/live", { cache: "no-store" })).text()
       if (last && now !== last) location.reload()
       last = now
     } catch {}
@@ -211,8 +211,8 @@ const DEV = r"""// While you work on the site: loads the page again when a file 
 """
 
 pub fn files() -> Map<str, str> => [
-    "web.css": CSS,
-    "web.js": JS,
+    "kanat.css": CSS,
+    "kanat.js": JS,
     "dev.js": DEV,
     "icon.svg": r"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#4f46e5"/><path d="M10 7v18M22 8l-9 8 9 9" stroke="#fff" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>""",
     "rules.json": r"""{"prefetch":[{"where":{"and":[{"href_matches":"/*"},{"not":{"selector_matches":"[rel~=nofollow],[download],[data-no-preload]"}}]},"eagerness":"moderate"}]}"""

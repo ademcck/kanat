@@ -1,4 +1,4 @@
 name = "notes"
 
 [packages]
-web = "../.."
+kanat = "../.."
