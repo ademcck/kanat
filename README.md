@@ -27,7 +27,7 @@ app.serve(8080)?
 kolay add ademcck/kanat --allow files,net
 ```
 
-It needs `files` for templates and static files, and `net` to answer requests. While this repository is private, clone it and add the folder: `kolay add ../kanat`.
+It needs `files` for templates and static files, and `net` to answer requests.
 
 It works with Kolay 0.8 or newer.
 
