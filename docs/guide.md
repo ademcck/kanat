@@ -20,6 +20,8 @@ app.get("/", req => web.page("home").with("name", "Ada"))
 app.serve(8080)?
 ```
 
+Do not name a folder or file of your own `web`: next to `import web.markdown` it is hard to tell which one is meant. `site/` or `pages/` read better.
+
 `templates/home.html`:
 
 ```html
@@ -315,7 +317,7 @@ If a page needs something from elsewhere, allow it: `app.allow("img-src", "https
 
 ## Speed
 
-- `.cached(60)` keeps the finished page for a minute and gives it to everybody. Use it only for pages without anything personal. A page that sets a cookie is never kept. Hooks still run before it.
+- `.cached(60)` keeps the finished page for a minute and gives it to everybody. Use it only for pages without anything personal. Its gzip form and its ETag are kept too. A page that sets a cookie is never kept. Hooks still run before it.
 - Pages get an ETag, so a visitor who has the page already gets an empty answer.
 - For the smallest files put `app.css.br` next to `app.css`, for example with `brotli -k static/app.css`.
 

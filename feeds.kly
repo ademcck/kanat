@@ -23,10 +23,10 @@ pub fn sitemap(url: str, items: List<Item>) -> str {
 pub fn markdown_path(path: str) -> str => if path == "/" { "/index.md" } else { "{path.trim_end("/")}.md" }
 
 /// See https://llmstxt.org
-pub fn llms(name: str, about: str, url: str, items: List<Item>, tools: bool) -> str {
+pub fn llms(name: str, about: str, url: str, items: List<Item>, tools: bool, own_full: bool = false) -> str {
     let mut out = ["# {name}", ""]
     if about != "" { out.extend(["> {about}", ""]) }
-    out.push("Every page is also there as Markdown: add .md to its address, or ask with the header Accept: text/markdown. All of them in one file: {url}/llms-full.txt")
+    out.push("Every page is also there as Markdown: add .md to its address, or ask with the header Accept: text/markdown. {if own_full { "A longer text in one file" } else { "All of them in one file" }}: {url}/llms-full.txt")
     if tools { out.push("Tools for AI models (Model Context Protocol): {url}/mcp") }
     let mut section = "\n"
     for i in items {

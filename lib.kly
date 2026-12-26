@@ -509,7 +509,11 @@ pub struct Site {
         let run = self.app.routes[at].run
         let res = self.after(q, run(q)?)
         let out = self.finish(q, res, want)?
-        if open && res.keep > 0 && out.status == 200 && !out.headers.contains("Set-Cookie") { self.remember(key, out, res.keep) }
+        if open && res.keep > 0 && out.status == 200 && !out.headers.contains("Set-Cookie") {
+            let kept = packed(out)
+            self.remember(key, kept, res.keep)
+            return kept
+        }
         return out
     }
 
@@ -535,7 +539,7 @@ pub struct Site {
                 "/robots.txt" => return plain_text(feeds.robots(self.app.url, self.app.signals))
                 "/sitemap.xml" => return http.Response(body: feeds.sitemap(self.app.url, self.entries()?), headers: ["Content-Type": "application/xml"])
                 "/feed.xml" => return http.Response(body: feeds.atom(self.app.name, self.app.about, self.app.url, self.entries()?), headers: ["Content-Type": "application/atom+xml; charset=utf-8"])
-                "/llms.txt" => return plain_text(feeds.llms(self.app.name, self.app.about, self.app.url, self.entries()?, !self.app.tools.is_empty()))
+                "/llms.txt" => return plain_text(feeds.llms(self.app.name, self.app.about, self.app.url, self.entries()?, !self.app.tools.is_empty(), self.app.routes.any(r => r.path == "/llms-full.txt")))
                 "/llms-full.txt" => return plain_text(self.everything()?)
                 "/_web/health" => return plain_text("ok")
                 "/_web/live" if self.app.dev => return plain_text("{self.started} {newest([self.app.templates, self.app.static, self.app.texts])}")
@@ -716,14 +720,17 @@ pub struct Site {
             }
         }
         if raw.method == "GET" && out.status == 200 && !out.headers.contains("Set-Cookie") {
-            let mark = "W/\"{if out.data.is_empty() { hash.blake3(out.body) } else { hash.of(out.data, "blake3") }.slice(0, 20)}\""
+            let mark = out.headers.get("ETag") or mark_of(out)
             out.headers["ETag"] = mark
             if same_mark(raw.header("if-none-match"), mark) { return unchanged(out) }
         }
-        if !out.data.is_empty() || out.body.byte_len() < 700 || !assets.is_text(out.headers.get("Content-Type") or "") { return out }
+        if !is_packable(out) { return out }
         out.headers["Vary"] = join_vary(out.headers.get("Vary"), "Accept-Encoding")
-        if !accepts(raw, "gzip") { return out }
-        out.data = gzip.compress(out.body.to_bytes())
+        if !accepts(raw, "gzip") {
+            out.data = []
+            return out
+        }
+        if out.data.is_empty() { out.data = gzip.compress(out.body.to_bytes()) }
         out.body = ""
         out.headers["Content-Encoding"] = "gzip"
         return out
@@ -825,6 +832,17 @@ pub struct Site {
     }
     /// Forgets the pages kept with '.cached', for example after something was changed.
     fn forget(self) => self.kept.set([:])
+}
+
+fn mark_of(res: http.Response) -> str => "W/\"{if res.data.is_empty() { hash.blake3(res.body) } else { hash.of(res.data, "blake3") }.slice(0, 20)}\""
+/// Texts that get smaller with gzip. A page kept with '.cached' has its text in 'body' and the packed form in 'data', a file has only 'data'.
+fn is_packable(res: http.Response) -> bool => res.body.byte_len() >= 700 && assets.is_text(res.headers.get("Content-Type") or "")
+/// A page to keep: with its mark and its packed form, so that both are made only once.
+fn packed(res: http.Response) -> http.Response {
+    let mut out = res.clone()
+    if !out.headers.contains("ETag") { out.headers["ETag"] = mark_of(res) }
+    if out.data.is_empty() && is_packable(res) { out.data = gzip.compress(res.body.to_bytes()) }
+    return out
 }
 
 fn asset(a: assets.Asset, path: str, forever: bool, raw: http.Request) -> http.Response {
