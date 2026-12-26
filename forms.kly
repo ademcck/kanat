@@ -1,0 +1,147 @@
+// Checks what people send with a form.
+/// The answer of a check: the values as they were sent, and a message for each field that is not right
+pub struct Form {
+    values: Map<str, str> = [:]
+    errors: Map<str, str> = [:]
+    kinds: Map<str, str> = [:]
+
+    fn is_ok(self) -> bool => self.errors.is_empty()
+    /// The text of a field, empty if it was not sent.
+    fn get(self, name: str) -> str => self.values.get(name) or ""
+    /// Adds a message of your own: form.fail("email", "this address is taken")
+    fn problem(mut self, name: str, message: str) { self.errors[name] = message }
+    /// The values as your own type: let user: NewUser = form.to()?
+    fn to<T>(self) -> T! {
+        let mut out: Map<str, json.Value> = [:]
+        for k, v in self.values {
+            out[k] = match self.kinds.get(k) or "" {
+                "int" => if v == "" { json.Value.null } else { json.Value.int(v.to_int()?) }
+                "float" => if v == "" { json.Value.null } else { json.Value.float(v.to_float()?) }
+                "bool" => json.Value.bool(v != "" && v != "false" && v != "0")
+                _ => json.Value.text(v)
+            }
+        }
+        return json.parse(json.stringify(out))?
+    }
+}
+
+/// The messages. A file with the same keys in the folder of translations replaces them.
+pub fn texts() -> Map<str, Map<str, str>> => [
+    "en": [
+        "account.login": "Sign in",
+        "account.signup": "Create an account",
+        "account.logout": "Sign out",
+        "account.email": "Email address",
+        "account.password": "Password",
+        "account.name": "Name",
+        "account.to_signup": "No account yet? Create one",
+        "account.to_login": "Already have an account? Sign in",
+        "form.required": "Please fill in this field.",
+        "form.email": "This is not an email address.",
+        "form.url": "This is not a web address.",
+        "form.int": "Please write a whole number.",
+        "form.float": "Please write a number.",
+        "form.min": "At least \{n}.",
+        "form.max": "At most \{n}.",
+        "form.min_length": "At least \{n} characters.",
+        "form.max_length": "At most \{n} characters.",
+        "form.same": "The two are not the same.",
+        "form.one": "Please choose one of the options.",
+        "form.pattern": "This does not have the right form.",
+        "form.wrong_login": "The address or the password is wrong.",
+        "form.taken": "There is already an account with this address.",
+        "form.wait": "Too many attempts. Please try again in a few minutes.",
+        "error.title": "Something went wrong",
+        "error.404": "This page does not exist.",
+        "error.403": "You cannot open this page.",
+        "error.429": "Too many requests. Please wait a moment.",
+        "error.500": "The mistake is ours and has been written down. Please try again later.",
+        "error.home": "Go to the start page",
+        "page.skip": "Skip to content",
+        "page.menu": "Menu",
+        "page.previous": "Previous",
+        "page.next": "Next",
+        "page.contents": "On this page"
+    ],
+    "tr": [
+        "account.login": "Giriş yap",
+        "account.signup": "Hesap aç",
+        "account.logout": "Çıkış yap",
+        "account.email": "E-posta adresi",
+        "account.password": "Parola",
+        "account.name": "Ad",
+        "account.to_signup": "Hesabınız yok mu? Hesap açın",
+        "account.to_login": "Hesabınız var mı? Giriş yapın",
+        "form.required": "Bu alanı doldurun.",
+        "form.email": "Bu bir e-posta adresi değil.",
+        "form.url": "Bu bir web adresi değil.",
+        "form.int": "Bir tam sayı yazın.",
+        "form.float": "Bir sayı yazın.",
+        "form.min": "En az \{n} olmalı.",
+        "form.max": "En çok \{n} olmalı.",
+        "form.min_length": "En az \{n} karakter olmalı.",
+        "form.max_length": "En çok \{n} karakter olmalı.",
+        "form.same": "İkisi aynı değil.",
+        "form.one": "Seçeneklerden birini seçin.",
+        "form.pattern": "Biçimi doğru değil.",
+        "form.wrong_login": "Adres veya parola yanlış.",
+        "form.taken": "Bu adresle açılmış bir hesap zaten var.",
+        "form.wait": "Çok fazla deneme yapıldı. Birkaç dakika sonra yeniden deneyin.",
+        "error.title": "Bir sorun çıktı",
+        "error.404": "Böyle bir sayfa yok.",
+        "error.403": "Bu sayfayı açamazsınız.",
+        "error.429": "Çok fazla istek geldi. Biraz bekleyin.",
+        "error.500": "Hata bizde ve kayda geçti. Biraz sonra yeniden deneyin.",
+        "error.home": "Ana sayfaya git",
+        "page.skip": "İçeriğe geç",
+        "page.menu": "Menü",
+        "page.previous": "Önceki",
+        "page.next": "Sonraki",
+        "page.contents": "Bu sayfada"
+    ]
+]
+
+/// 'rules' are words such as "required email" or "int min:1 max:10". 'say' turns a key and a number into a message.
+pub fn check(sent: Map<str, str>, rules: Map<str, str>, say: fn(str, str) -> str) -> Form {
+    let mut form = Form()
+    for name, list in rules {
+        let words = list.words()
+        // Spaces around a password can be meant.
+        let raw = sent.get(name) or ""
+        let v = if words.contains("password") { raw } else { raw.trim() }
+        form.values[name] = v
+        for kind in ["int", "float", "bool"] { if words.contains(kind) { form.kinds[name] = kind } }
+        if v == "" {
+            if words.contains("required") { form.errors[name] = say("form.required", "") }
+            continue
+        }
+        for word in words {
+            let (rule, given) = word.split_once(":") or (word, "")
+            let number = form.kinds.contains(name)
+            let limit = given.to_float() or 0.0
+            let size = if number { v.to_float() or 0.0 } else { float(v.len()) }
+            let bad = match rule {
+                "email" => !re.matches(r"^[^\s@<>()\[\],;:\\]+@[^\s@.<>()\[\],;:\\]+(\.[^\s@.<>()\[\],;:\\]+)+$", v) || v.len() > 254
+                "url" => !re.matches(r"^https?://[^\s/$.?#][^\s]*$", v)
+                "int" => !re.matches(r"^[+-]?\d{1,18}$", v)
+                "float" => !re.matches(r"^[+-]?(\d+\.?\d*|\.\d+)$", v)
+                "min" => size < limit
+                "max" => size > limit
+                "same" => raw != (sent.get(given) or "")
+                "one" => !given.split(",").contains(v)
+                "pattern" => !re.matches("^(?:{given})$", v)
+                "required" | "bool" | "password" | "text" => false
+                _ => {
+                    stop("web: there is no rule '{rule}' for the field '{name}'")
+                    false
+                }
+            }
+            if bad {
+                let key = if (rule == "min" || rule == "max") && !number { "form.{rule}_length" } else { "form.{rule}" }
+                form.errors[name] = say(key, given)
+                break
+            }
+        }
+    }
+    return form
+}

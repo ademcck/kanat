@@ -1,0 +1,338 @@
+// Shows templates: fills in the values, makes them safe for the place they are written in, and puts components together.
+import template
+import values
+
+/// Everything that is the same for all pages of a site
+pub struct Views {
+    /// The files of the project
+    own: Map<str, template.Template> = [:]
+    /// The components that come with the package. A file with the same name in the project replaces one.
+    kit: Map<str, template.Template> = [:]
+    filters: Map<str, fn(json.Value, List<json.Value>) -> json.Value!> = [:]
+    /// Static files and their names with a hash
+    assets: Map<str, str> = [:]
+    /// language -> key -> text
+    texts: Map<str, Map<str, str>> = [:]
+}
+
+/// What came out, and the hashes of the scripts and styles that are inside the page
+pub struct Shown {
+    html: str
+    scripts: List<str>
+    styles: List<str>
+}
+
+/// The names that can be seen at a place in a template
+struct Scope {
+    vars: List<(str, json.Value)>
+    slots: Map<str, str>
+    rest: List<(str, json.Value)>
+    lang: str
+    depth: int
+}
+
+struct Out {
+    text: List<str> = []
+    scripts: List<str> = []
+    styles: List<str> = []
+}
+
+/// Shows the file 'name'. 'vars' are the names that are visible in every component, 'data' only in the file itself.
+pub fn show(views: Views, name: str, data: Map<str, json.Value>, globals: Map<str, json.Value>, lang: str) -> Shown! {
+    let mut out = Out()
+    let mut vars: List<(str, json.Value)> = []
+    for k, v in data { vars.push((k, v.clone())) }
+    if views.own.contains(name) { file(views, views.own[name], Scope(vars: vars, slots: [:], rest: [], lang: lang, depth: 0), globals, mut out)? } else if views.kit.contains(name) { file(views, views.kit[name], Scope(vars: vars, slots: [:], rest: [], lang: lang, depth: 0), globals, mut out)? } else { fail "there is no template '{name}', the file would be {name}.html" }
+    return Shown(html: out.text.join(""), scripts: out.scripts.unique(), styles: out.styles.unique())
+}
+
+fn file(views: Views, t: template.Template, take s: Scope, globals: Map<str, json.Value>, mut out: Out) -> void! {
+    let mut scope = s
+    nodes(views, t.nodes, mut scope, globals, mut out)?
+}
+
+fn nodes(views: Views, list: List<template.Node>, mut s: Scope, globals: Map<str, json.Value>, mut out: Out) -> void! {
+    for n in list {
+        match n {
+            template.Node.text(t) => out.text.push(t)
+            template.Node.show(e, at) => match e {
+                template.Expr.call(none, "raw", args) => {
+                    for a in args { out.text.push(to_text(value(views, a, s, globals, true, at)?)) }
+                }
+                _ => {
+                    let v = value(views, e, s, globals, true, at)?
+                    match v {
+                        json.Value.list(l) => fail "{at}: a list cannot be shown as text. Use for=\"item in ...\", or .join(\", \")"
+                        json.Value.map(m) => fail "{at}: this value has several fields ({m.keys().join(", ")}), name one of them"
+                        _ => out.text.push(html.escape(to_text(v)))
+                    }
+                }
+            }
+            template.Node.attr(name, parts, at) => attribute(name, joined(views, parts, s, globals, at)?, at, mut out)?
+            template.Node.rest => {
+                for p in s.rest { attribute(p.0, p.1, "", mut out)? }
+            }
+            template.Node.json(e, at) => out.text.push(json.stringify(value(views, e, s, globals, true, at)?).replace("<", "\\u003c"))
+            template.Node.inline(kind, hash) => {
+                if kind == "script" { out.scripts.push(hash) } else { out.styles.push(hash) }
+            }
+            template.Node.branch(cases) => {
+                for c in cases {
+                    if is_true(value(views, c.check, s, globals, false, "")?) {
+                        nodes(views, c.body, mut s, globals, mut out)?
+                        break
+                    }
+                }
+            }
+            template.Node.each(first, second, list, body, at) => each(views, first, second, value(views, list, s, globals, true, at)?, body, at, mut s, globals, mut out)?
+            template.Node.slot(name, body) => {
+                if s.slots.contains(name) { out.text.push(s.slots[name]) } else { nodes(views, body, mut s, globals, mut out)? }
+            }
+            template.Node.component(name, props, slots, at) => component(views, name, props, slots, at, mut s, globals, mut out)?
+        }
+    }
+}
+
+fn each(views: Views, first: str, second: str, list: json.Value, body: List<template.Node>, at: str, mut s: Scope, globals: Map<str, json.Value>, mut out: Out) -> void! {
+    let before = s.vars.len()
+    match list {
+        json.Value.list(items) => {
+            for i, item in items {
+                if second == "" { s.vars.push((first, item.clone())) } else {
+                    s.vars.push((first, json.Value.int(i)))
+                    s.vars.push((second, item.clone()))
+                }
+                nodes(views, body, mut s, globals, mut out)?
+                while s.vars.len() > before { s.vars.pop() }
+            }
+        }
+        json.Value.map(items) => {
+            for k, item in items {
+                s.vars.push((first, if second == "" { item.clone() } else { json.Value.text(k) }))
+                if second != "" { s.vars.push((second, item.clone())) }
+                nodes(views, body, mut s, globals, mut out)?
+                while s.vars.len() > before { s.vars.pop() }
+            }
+        }
+        json.Value.null => {}
+        _ => fail "{at}: 'for' needs a list"
+    }
+}
+
+fn component(views: Views, tag: str, props: List<template.Prop>, slots: List<template.Slot>, at: str, mut s: Scope, globals: Map<str, json.Value>, mut out: Out) -> void! {
+    let name = file_name(tag)
+    if s.depth > 60 { fail "{at}: <{tag}> contains itself without an end" }
+    let own = views.own.contains(name)
+    if !own && !views.kit.contains(name) { fail "{at}: there is no component <{tag}>, the file would be {name}.html" }
+    let mut vars: List<(str, json.Value)> = []
+    let mut rest: List<(str, json.Value)> = []
+    for p in props {
+        if p.name == "..rest" {
+            for r in s.rest { rest.push(r.clone()) }
+            continue
+        }
+        let v = joined(views, p.parts, s, globals, at)?
+        // Names are written with '-' in html, but in {} that would be minus.
+        let known = p.name.replace("-", "_")
+        let used = if own { views.own[name].names.contains(known) } else { views.kit[name].names.contains(known) }
+        if used { vars.push((known, v)) } else { rest.push((p.name, v)) }
+    }
+    let mut made: Map<str, str> = [:]
+    let mut has: Map<str, json.Value> = [:]
+    for slot in slots {
+        // The inside belongs to the page that wrote it, so it is made with that page's names.
+        let mut part = Out()
+        nodes(views, slot.body, mut s, globals, mut part)?
+        made[slot.name] = part.text.join("")
+        has[if slot.name == "" { "body" } else { slot.name }] = json.Value.bool(true)
+        out.scripts.extend(part.scripts)
+        out.styles.extend(part.styles)
+    }
+    vars.push(("slots", json.Value.map(has)))
+    let inner = Scope(vars: vars, slots: made, rest: rest, lang: s.lang, depth: s.depth + 1)
+    if own { file(views, views.own[name], inner, globals, mut out)? } else { file(views, views.kit[name], inner, globals, mut out)? }
+}
+
+/// The file of a component: BlogPost is blog-post
+pub fn file_name(tag: str) -> str {
+    let mut out: List<str> = []
+    for c in tag.chars() {
+        let low = c.to_lower("en")
+        if low != c && !out.is_empty() { out.push("-") }
+        out.push(low)
+    }
+    return out.join("")
+}
+
+/// The value of an attribute. A single {value} keeps its type, so a component can be given a list.
+fn joined(views: Views, parts: List<template.Part>, s: Scope, globals: Map<str, json.Value>, at: str) -> json.Value! {
+    if parts.len() == 1 {
+        return match parts[0] {
+            template.Part.text(t) => json.Value.text(t)
+            template.Part.value(e) => value(views, e, s, globals, true, at)?
+        }
+    }
+    let mut out: List<str> = []
+    for p in parts {
+        match p {
+            template.Part.text(t) => out.push(t)
+            template.Part.value(e) => out.push(to_text(value(views, e, s, globals, true, at)?))
+        }
+    }
+    return json.Value.text(out.join(""))
+}
+
+const LINKS = "|href|src|action|formaction|poster|cite|data|ping|xlink:href|"
+
+/// Writes an attribute. True means that it is there, false and none leave it out.
+fn attribute(name: str, v: json.Value, at: str, mut out: Out) -> void! {
+    match v {
+        json.Value.null | json.Value.bool(false) => return
+        json.Value.bool(true) => {
+            out.text.push(" {name}")
+            return
+        }
+        json.Value.list(l) => fail "{at}: '{name}' cannot be a list"
+        json.Value.map(m) => fail "{at}: '{name}' cannot be a value with fields"
+        _ => {}
+    }
+    let low = name.to_lower("en")
+    if !re.matches(r"^[A-Za-z_:@][A-Za-z0-9_:.@-]*$", name) || low.starts_with("on") || low == "srcdoc" { fail "{at}: '{name}' cannot be an attribute with a value from outside" }
+    let mut text = to_text(v)
+    if LINKS.contains("|{low}|") { text = safe_link(text) }
+    out.text.push(" {name}=\"{html.escape(text)}\"")
+}
+
+/// A link that runs code, such as javascript:..., becomes "#".
+pub fn safe_link(link: str) -> str {
+    // Browsers skip spaces and control characters in front of and inside the name before ':'.
+    let head = link.slice(0, 200).chars().filter(c => c.code() > 32).join("").to_lower("en")
+    let colon = head.index_of(":") or return link
+    if head.slice(0, colon).chars().any(c => c == "/" || c == "?" || c == "#") { return link }
+    for good in ["http:", "https:", "mailto:", "tel:", "sms:", "data:image/png", "data:image/jpeg", "data:image/gif", "data:image/webp", "data:image/avif"] { if head.starts_with(good) { return link } }
+    return "#"
+}
+
+pub fn to_text(v: json.Value) -> str => match v {
+    json.Value.text(t) => t
+    json.Value.null => ""
+    json.Value.int(n) => "{n}"
+    json.Value.float(x) => "{x}"
+    json.Value.bool(b) => "{b}"
+    _ => json.stringify(v)
+}
+pub fn is_true(v: json.Value) -> bool => match v {
+    json.Value.null => false
+    json.Value.bool(b) => b
+    json.Value.text(t) => t != ""
+    json.Value.int(n) => n != 0
+    json.Value.float(x) => x != 0.0
+    json.Value.list(l) => !l.is_empty()
+    json.Value.map(m) => !m.is_empty()
+}
+
+fn find(names: List<str>, s: Scope, globals: Map<str, json.Value>) -> json.Value? {
+    let first = names[0]
+    let mut i = s.vars.len()
+    while i > 0 {
+        i -= 1
+        if s.vars[i].0 == first { return inside(s.vars[i].1, names, 1) }
+    }
+    if globals.contains(first) { return inside(globals[first], names, 1) }
+    return none
+}
+fn inside(v: json.Value, names: List<str>, i: int) -> json.Value {
+    if i >= names.len() { return v.clone() }
+    return match v {
+        json.Value.map(m) => if m.contains(names[i]) { inside(m[names[i]], names, i + 1) } else { json.Value.null }
+        json.Value.list(l) => {
+            let at = names[i].to_int() or -1
+            if at >= 0 && at < l.len() { inside(l[at], names, i + 1) } else { json.Value.null }
+        }
+        _ => json.Value.null
+    }
+}
+
+/// 'strict': a name that does not exist is an error. In conditions and before 'or' it is not.
+fn value(views: Views, e: template.Expr, s: Scope, globals: Map<str, json.Value>, strict: bool, at: str) -> json.Value! {
+    match e {
+        template.Expr.value(v) => return v.clone()
+        template.Expr.path(names) => {
+            if let v = find(names, s, globals) { return v }
+            if !strict { return json.Value.null }
+            let known = s.vars.map(v => v.0).filter(n => n != "slots").unique()
+            let list = if known.is_empty() { "nothing was given to it" } else { "it knows {known.join(", ")}" }
+            fail "{at}: there is no '{names[0]}' here, {list}. If it may be missing write \{{names.join(".")} or \"\"}"
+        }
+        template.Expr.join(parts) => return json.Value.text(to_text(joined(views, parts, s, globals, at)?))
+        template.Expr.not(a) => return json.Value.bool(!is_true(value(views, a, s, globals, false, at)?))
+        template.Expr.choose(check, yes, no) => {
+            if is_true(value(views, check, s, globals, false, at)?) { return value(views, yes, s, globals, strict, at)? }
+            return value(views, no, s, globals, strict, at)?
+        }
+        template.Expr.pair(op, a, b) => {
+            if op == "or" {
+                let v = value(views, a, s, globals, false, at)?
+                return match v {
+                    json.Value.null => value(views, b, s, globals, strict, at)?
+                    _ => v
+                }
+            }
+            if op == "&&" || op == "||" {
+                let v = is_true(value(views, a, s, globals, false, at)?)
+                if v != (op == "&&") { return json.Value.bool(v) }
+                return json.Value.bool(is_true(value(views, b, s, globals, false, at)?))
+            }
+            let x = value(views, a, s, globals, strict, at)?
+            let y = value(views, b, s, globals, strict, at)?
+            return values.pair(op, x, y, at)?
+        }
+        template.Expr.call(on, name, args) => {
+            let mut given: List<json.Value> = []
+            for a in args { given.push(value(views, a, s, globals, strict, at)?) }
+            if let target = on {
+                let v = value(views, target, s, globals, strict, at)?
+                if views.filters.contains(name) {
+                    let f = views.filters[name]
+                    return f(v, given)?
+                }
+                return values.method(v, name, given, at)?
+            }
+            match name {
+                "t" => return json.Value.text(translate(views, s.lang, to_text(arg(given, 0)), arg(given, 1)))
+                "asset" => {
+                    let path = to_text(arg(given, 0))
+                    return json.Value.text(views.assets.get(path) or path)
+                }
+                "json" => return json.Value.text(json.stringify(arg(given, 0)))
+                "range" => {
+                    let (from, to) = (arg(given, 0).to_int() or 0, arg(given, 1).to_int() or 0)
+                    if to - from > 100000 { fail "{at}: this range is too long" }
+                    return json.value((from..to).to_list())
+                }
+                "raw" => fail "{at}: raw() can only be used alone, as \{raw(...)}, and not in an attribute"
+                _ => {}
+            }
+            if views.filters.contains(name) {
+                let f = views.filters[name]
+                let first = arg(given, 0)
+                return f(first, given.skip(1))?
+            }
+            fail "{at}: there is no function '{name}'. There are raw, t, asset, json and range, and those added with app.filter"
+        }
+    }
+}
+fn arg(args: List<json.Value>, i: int) -> json.Value => if i < args.len() { args[i].clone() } else { json.Value.null }
+
+/// The text for a key in this language, or the key itself. {name} in it is replaced from 'values'.
+pub fn translate(views: Views, lang: str, key: str, values: json.Value) -> str {
+    let mut out = key
+    for l in [lang, lang.slice(0, 2)] {
+        if views.texts.contains(l) && views.texts[l].contains(key) {
+            out = views.texts[l][key]
+            break
+        }
+    }
+    if out.contains("\{") { for k, v in values.to_map() { out = out.replace("\{{k}}", to_text(v)) } }
+    return out
+}

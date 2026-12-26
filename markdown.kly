@@ -1,0 +1,668 @@
+// Markdown to HTML, and HTML back to Markdown for readers that are not browsers.
+import render
+
+/// A Markdown text that was read
+pub struct Document {
+    html: str
+    /// The text it was made from, without the settings at the top
+    source: str
+    /// The first big heading, or "title" from the settings
+    title: str = ""
+    /// The headings, for a table of contents
+    toc: List<Heading> = []
+    /// The settings between '---' lines at the top: title: My page
+    meta: Map<str, str> = [:]
+}
+pub struct Heading { level: int, id: str, text: str }
+
+struct Maker {
+    code: fn(str, str) -> str?
+    trusted: bool
+    toc: List<Heading> = []
+    ids: Set<str> = []
+    refs: Map<str, str> = [:]
+}
+
+/// Reads Markdown: headings with ids, lists, tables, code, task lists, notes such as '> [!TIP]' and links.
+/// 'code' can colour code. It gets the text and the language, and gives html or none.
+/// HTML inside the text is shown as it is written. Only with 'trusted' it becomes part of the page, use that for your own files.
+pub fn read(text: str, take code: fn(str, str) -> str? = (text, lang) => none, trusted: bool = false) -> Document {
+    let mut lines = text.replace("\r\n", "\n").replace("\t", "    ").split("\n")
+    let mut meta: Map<str, str> = [:]
+    if lines[0].trim() == "---" {
+        let mut end = 0
+        for i, l in lines { if i > 0 && end == 0 && l.trim() == "---" { end = i } }
+        if end > 0 {
+            for l in lines[1..end] { if let pair = l.split_once(":") { meta[pair.0.trim()] = pair.1.trim().strip("\"") } }
+            lines = lines.skip(end + 1)
+        }
+    }
+    let mut m = Maker(code: code, trusted: trusted)
+    let source = lines.join("\n").trim()
+    let mut body: List<str> = []
+    // [name]: address
+    let mut fence = false
+    for l in lines {
+        if l.trim().starts_with("```") || l.trim().starts_with("~~~") { fence = !fence }
+        if !fence && l.starts_with("[") {
+            if let found = re.find(r"^\[([^\]]+)\]:\s+<?([^\s>]+)>?", l) {
+                m.refs[found.groups[0].to_lower("en")] = found.groups[1]
+                continue
+            }
+        }
+        body.push(l)
+    }
+    let mut out: List<str> = []
+    blocks(mut m, body, false, 0, mut out)
+    let mut title = meta.get("title") or ""
+    if title == "" { if let i = m.toc.position(h => h.level == 1) { title = m.toc[i].text } }
+    return Document(html: out.join(""), source: source, title: title, toc: m.toc.clone(), meta: meta)
+}
+
+fn indent(l: str) -> int => l.len() - l.trim_start().len()
+fn is_rule(l: str) -> bool {
+    let t = l.replace(" ", "")
+    return t.len() >= 3 && (t.strip("-") == "" || t.strip("*") == "" || t.strip("_") == "")
+}
+/// The width and kind of a list mark at the start of a line: "- a" is (2, "")
+fn bullet(l: str) -> (int, str)? {
+    let t = l.trim_start()
+    let pad = l.len() - t.len()
+    if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") { return (pad + 2, "") }
+    if t == "-" || t == "*" || t == "+" { return (pad + 2, "") }
+    if t.is_empty() || !t.slice(0, 1).is_digits() { return none }
+    let found = re.find(r"^(\d{1,9})[.)]\s", t) or return none
+    return (pad + found.text.len(), found.groups[0])
+}
+fn starts_block(l: str) -> bool {
+    let t = l.trim_start()
+    return t.starts_with("#") && re.matches(r"^#{1,6}\s", t) || t.starts_with("```") || t.starts_with("~~~") || t.starts_with(">") || is_rule(t) || bullet(l) != none
+}
+fn cells(l: str) -> List<str> {
+    let mut out: List<str> = []
+    let mut cell: List<str> = []
+    let mut code = false
+    let cs = l.trim().remove_prefix("|").chars()
+    let mut i = 0
+    while i < cs.len() {
+        let c = cs[i]
+        if c == "\\" && (cs.get(i + 1) or "") == "|" {
+            cell.push("|")
+            i += 2
+            continue
+        }
+        if c == "`" { code = !code }
+        if c == "|" && !code {
+            out.push(cell.join("").trim())
+            cell.clear()
+        } else { cell.push(c) }
+        i += 1
+    }
+    let last = cell.join("").trim()
+    if last != "" { out.push(last) }
+    return out
+}
+fn is_table_line(l: str) -> bool => l.contains("-") && l.contains("|") && l.chars().all(c => "|-: ".contains(c))
+
+/// The form a heading has in an address: "How it works" is how-it-works
+pub fn slug(text: str) -> str {
+    let mut out: List<str> = []
+    for c in text.trim().to_lower("en").chars() {
+        if c.is_letters() || c.is_digits() || c == "_" || c == "-" { out.push(c) } else if c == " " { out.push("-") }
+    }
+    return out.join("")
+}
+
+/// 'tight': the lines of a list item without empty lines need no <p>.
+fn blocks(mut m: Maker, lines: List<str>, tight: bool, depth: int, mut out: List<str>) {
+    if depth > 40 {
+        out.push(html.escape(lines.join("\n")))
+        return
+    }
+    let mut i = 0
+    while i < lines.len() {
+        let l = lines[i]
+        let t = l.trim()
+        if t == "" {
+            i += 1
+            continue
+        }
+        if t.starts_with("```") || t.starts_with("~~~") {
+            let mark = t.slice(0, 3)
+            let width = t.len() - t.trim_start(t.slice(0, 1)).len()
+            let info = t.slice(width).trim()
+            let lang = info.words().get(0) or ""
+            let pad = indent(l)
+            let mut code: List<str> = []
+            i += 1
+            while i < lines.len() {
+                let end = lines[i].trim()
+                if end.starts_with(mark) && end.strip(mark.slice(0, 1)) == "" && end.len() >= width { break }
+                code.push(if indent(lines[i]) >= pad { lines[i].slice(pad) } else { lines[i].trim_start() })
+                i += 1
+            }
+            i += 1
+            let text = code.join("\n")
+            let color = m.code
+            let inside = color(text, lang) or html.escape(text)
+            let kind = if lang == "" { "" } else { " class=\"language-{html.escape(lang)}\"" }
+            out.push("<pre><code{kind}>{inside}\n</code></pre>\n")
+            continue
+        }
+        if t.starts_with("#") {
+            if let found = re.find(r"^(#{1,6})\s+(.*?)\s*#*$", t) {
+                let level = found.groups[0].len()
+                heading(mut m, level, found.groups[1], mut out)
+                i += 1
+                continue
+            }
+        }
+        if is_rule(t) {
+            out.push("<hr>\n")
+            i += 1
+            continue
+        }
+        if t.starts_with(">") {
+            let mut inner: List<str> = []
+            while i < lines.len() && lines[i].trim() != "" {
+                let q = lines[i].trim_start()
+                if !q.starts_with(">") && starts_block(q) { break }
+                inner.push(q.remove_prefix(">").remove_prefix(" "))
+                i += 1
+            }
+            let kind = re.find(r"^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$", inner[0].trim())
+            if let k = kind {
+                let name = k.groups[0].to_lower("en")
+                out.push("<div class=\"note note-{name}\" role=\"note\">\n")
+                blocks(mut m, inner.skip(1), false, depth + 1, mut out)
+                out.push("</div>\n")
+            } else {
+                out.push("<blockquote>\n")
+                blocks(mut m, inner, false, depth + 1, mut out)
+                out.push("</blockquote>\n")
+            }
+            continue
+        }
+        if let first = bullet(l) {
+            i = list(mut m, lines, i, first, depth, mut out)
+            continue
+        }
+        if t.contains("|") && i + 1 < lines.len() && is_table_line(lines[i + 1]) && cells(t).len() == cells(lines[i + 1]).len() {
+            let sides = cells(lines[i + 1]).map(c => if c.starts_with(":") && c.ends_with(":") { " class=\"center\"" } else if c.ends_with(":") { " class=\"right\"" } else { "" })
+            out.push("<div class=\"table\"><table>\n<thead><tr>")
+            for n, c in cells(t) { out.push("<th{sides[n]}>{inline(m, c)}</th>") }
+            out.push("</tr></thead>\n<tbody>\n")
+            i += 2
+            while i < lines.len() && lines[i].trim() != "" && lines[i].contains("|") {
+                let row = cells(lines[i])
+                out.push("<tr>")
+                for n, side in sides { out.push("<td{side}>{inline(m, row.get(n) or "")}</td>") }
+                out.push("</tr>\n")
+                i += 1
+            }
+            out.push("</tbody></table></div>\n")
+            continue
+        }
+        if m.trusted && re.matches(r"^</?[A-Za-z][^>]*>?|^<!--", t) {
+            while i < lines.len() && lines[i].trim() != "" {
+                out.push("{lines[i]}\n")
+                i += 1
+            }
+            continue
+        }
+        if indent(l) >= 4 {
+            let mut code: List<str> = []
+            while i < lines.len() && (indent(lines[i]) >= 4 || lines[i].trim() == "") {
+                code.push(lines[i].slice(4))
+                i += 1
+            }
+            out.push("<pre><code>{html.escape(code.join("\n").trim_end())}\n</code></pre>\n")
+            continue
+        }
+        let mut text: List<str> = []
+        let mut level = 0
+        while i < lines.len() && lines[i].trim() != "" {
+            let line = lines[i]
+            if !text.is_empty() {
+                if line.trim().strip("=") == "" { level = 1 } else if line.trim().strip("-") == "" { level = 2 }
+                if level > 0 {
+                    i += 1
+                    break
+                }
+                if starts_block(line) { break }
+            }
+            // Two spaces or a backslash at the end break the line.
+            text.push(if line.ends_with("  ") || line.ends_with("\\") { "{line.trim().trim_end("\\")}\0" } else { line.trim() })
+            i += 1
+        }
+        let whole = text.join("\n")
+        if level > 0 { heading(mut m, level, whole, mut out) } else {
+            let made = inline(m, whole).replace("\0\n", "<br>\n").replace("\0", "")
+            out.push(if tight { "{made}\n" } else { "<p>{made}</p>\n" })
+        }
+    }
+}
+
+fn heading(mut m: Maker, level: int, text: str, mut out: List<str>) {
+    let made = inline(m, text)
+    let words = plain(made)
+    let base = slug(words)
+    let mut id = if base == "" { "part" } else { base }
+    let mut n = 0
+    while m.ids.contains(id) {
+        n += 1
+        id = "{base}-{n}"
+    }
+    m.ids.add(id)
+    m.toc.push(Heading(level: level, id: id, text: words))
+    out.push("<h{level} id=\"{html.escape(id)}\">{made}</h{level}>\n")
+}
+
+/// Reads a list and gives the line after it.
+fn list(mut m: Maker, lines: List<str>, from: int, first: (int, str), depth: int, mut out: List<str>) -> int {
+    let base = indent(lines[from])
+    let ordered = first.1 != ""
+    let mut items: List<List<str>> = []
+    let mut loose = false
+    let mut width = first.0
+    let mut i = from
+    while i < lines.len() {
+        let l = lines[i]
+        if l.trim() == "" {
+            // The list goes on if the next line belongs to it.
+            let mut next = i + 1
+            while next < lines.len() && lines[next].trim() == "" { next += 1 }
+            if next >= lines.len() { break }
+            let mark = bullet(lines[next])
+            let same = indent(lines[next]) < width && mark != none && indent(lines[next]) >= base && ((mark or (0, "")).1 != "") == ordered
+            if indent(lines[next]) < width && !same { break }
+            loose = true
+            items[items.len() - 1].push("")
+            i += 1
+            continue
+        }
+        if indent(l) < width || items.is_empty() {
+            let mark = bullet(l)
+            if let found = mark && indent(l) >= base && (found.1 != "") == ordered && !is_rule(l) {
+                width = found.0
+                items.push([l.slice(found.0)])
+                i += 1
+                continue
+            }
+            if starts_block(l) || indent(l) < base { break }
+            // A line that goes on without being moved in
+            items[items.len() - 1].push(l.trim())
+            i += 1
+            continue
+        }
+        items[items.len() - 1].push(l.slice(width))
+        i += 1
+    }
+    let start = first.1.to_int() or 1
+    out.push(if ordered { if start == 1 { "<ol>\n" } else { "<ol start=\"{start}\">\n" } } else { "<ul>\n" })
+    for item in items {
+        let mut body = item.clone()
+        let mut box = ""
+        let head = body[0]
+        if head.starts_with("[ ] ") { box = "<input type=\"checkbox\" disabled> " } else if head.starts_with("[x] ") || head.starts_with("[X] ") { box = "<input type=\"checkbox\" checked disabled> " }
+        if box != "" { body[0] = head.slice(4) }
+        out.push(if box == "" { "<li>" } else { "<li class=\"task\">{box}" })
+        let mut inside: List<str> = []
+        blocks(mut m, body, !loose, depth + 1, mut inside)
+        out.push(inside.join("").trim_end())
+        out.push("</li>\n")
+    }
+    out.push(if ordered { "</ol>\n" } else { "</ul>\n" })
+    return i
+}
+
+/// The words of a small piece of html
+fn plain(text: str) -> str => unescape(re.replace(r"<[^>]*>", text, ""))
+pub fn unescape(text: str) -> str {
+    if !text.contains("&") { return text }
+    return text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&#x27;", "'").replace("&nbsp;", " ").replace("&amp;", "&")
+}
+
+fn is_word(c: str) -> bool => c.is_letters() || c.is_digits()
+
+/// Looks for the closing mark. It has to touch a word on its left side.
+fn closing(cs: List<str>, from: int, mark: str, count: int) -> int? {
+    let mut i = from
+    let most = math.min(cs.len(), from + 5000)
+    while i < most {
+        if cs[i] == "\\" {
+            i += 2
+            continue
+        }
+        if cs[i] == "`" {
+            // Marks inside code do not count.
+            let mut n = 0
+            while i + n < cs.len() && cs[i + n] == "`" { n += 1 }
+            let mut j = i + n
+            let mut found = false
+            while j < most && !found {
+                let mut k = 0
+                while j + k < cs.len() && cs[j + k] == "`" { k += 1 }
+                if k == n { found = true }
+                j += math.max(k, 1)
+            }
+            i = if found { j } else { i + n }
+            continue
+        }
+        if cs[i] == mark {
+            let mut n = 0
+            while i + n < cs.len() && cs[i + n] == mark { n += 1 }
+            let before = cs[i - 1]
+            let after = cs.get(i + n) or " "
+            if n >= count && i > from && before != " " && before != "\n" && (n == count || n >= 3) && (mark != "_" || !is_word(after)) { return if n > count { i + n - count } else { i } }
+            i += n
+            continue
+        }
+        i += 1
+    }
+    return none
+}
+/// The place of the bracket that closes the one before 'from'
+fn bracket(cs: List<str>, from: int, open: str, close: str) -> int? {
+    let mut depth = 0
+    let mut i = from
+    let most = math.min(cs.len(), from + 3000)
+    while i < most {
+        if cs[i] == "\\" { i += 1 } else if cs[i] == open { depth += 1 } else if cs[i] == close {
+            if depth == 0 { return i }
+            depth -= 1
+        }
+        i += 1
+    }
+    return none
+}
+
+fn inline(m: Maker, text: str) -> str => spans(m, text.chars(), 0)
+
+fn spans(m: Maker, cs: List<str>, depth: int) -> str {
+    if depth > 20 { return html.escape(cs.join("")) }
+    let mut out: List<str> = []
+    let mut text: List<str> = []
+    let mut i = 0
+    while i < cs.len() {
+        let c = cs[i]
+        if !"\\`*_~[!<h".contains(c) {
+            text.push(c)
+            i += 1
+            continue
+        }
+        let next = cs.get(i + 1) or ""
+        if c == "\\" && next != "" && r"""\`*_{}[]()#+-.!|<>~"'""".contains(next) {
+            text.push(next)
+            i += 2
+            continue
+        }
+        if c == "`" {
+            let mut n = 1
+            while (cs.get(i + n) or "") == "`" { n += 1 }
+            let mut j = i + n
+            let mut end = -1
+            while j < cs.len() && end < 0 {
+                let mut k = 0
+                while (cs.get(j + k) or "") == "`" { k += 1 }
+                if k == n { end = j }
+                j += math.max(k, 1)
+            }
+            if end > 0 {
+                put(mut text, mut out)
+                let code = cs[(i + n)..end].join("").replace("\n", " ")
+                let trimmed = if code.starts_with(" ") && code.ends_with(" ") && !code.is_blank() { code.slice(1, code.len() - 1) } else { code }
+                out.push("<code>{html.escape(trimmed)}</code>")
+                i = end + n
+            } else {
+                text.push("`".repeat(n))
+                i += n
+            }
+            continue
+        }
+        if c == "*" || c == "_" || (c == "~" && next == "~") {
+            let mut n = 1
+            while (cs.get(i + n) or "") == c { n += 1 }
+            let after = cs.get(i + n) or " "
+            let before = if i == 0 { " " } else { cs[i - 1] }
+            let count = if c == "~" { 2 } else { math.min(n, 3) }
+            if n <= 3 && after != " " && after != "\n" && (c != "_" || !is_word(before)) {
+                if let end = closing(cs, i + count, c, count) {
+                    put(mut text, mut out)
+                    let inside = spans(m, cs[(i + count)..end], depth + 1)
+                    out.push(match (c, count) {
+                        ("~", _) => "<del>{inside}</del>"
+                        (_, 1) => "<em>{inside}</em>"
+                        (_, 2) => "<strong>{inside}</strong>"
+                        _ => "<em><strong>{inside}</strong></em>"
+                    })
+                    i = end + count
+                    continue
+                }
+            }
+            text.push(c.repeat(n))
+            i += n
+            continue
+        }
+        if c == "[" || (c == "!" && next == "[") {
+            let image = c == "!"
+            let from = if image { i + 2 } else { i + 1 }
+            if let end = bracket(cs, from, "[", "]") {
+                let mut link: str? = none
+                let mut title = ""
+                let mut stop = end + 1
+                if (cs.get(end + 1) or "") == "(" {
+                    if let close = bracket(cs, end + 2, "(", ")") {
+                        let inside = cs[(end + 2)..close].join("").trim()
+                        if let found = re.find(r"""^<?([^\s>]*)>?\s+["'](.*)["']$""", inside) {
+                            link = found.groups[0]
+                            title = found.groups[1]
+                        } else { link = inside.strip("<>") }
+                        stop = close + 1
+                    }
+                } else {
+                    let mut name = cs[from..end].join("")
+                    if (cs.get(end + 1) or "") == "[" {
+                        if let close = bracket(cs, end + 2, "[", "]") {
+                            if close > end + 2 { name = cs[(end + 2)..close].join("") }
+                            stop = close + 1
+                        }
+                    }
+                    link = m.refs.get(name.to_lower("en"))
+                }
+                if let to = link {
+                    put(mut text, mut out)
+                    let hint = if title == "" { "" } else { " title=\"{html.escape(title)}\"" }
+                    let address = html.escape(render.safe_link(to))
+                    if image { out.push("<img src=\"{address}\" alt=\"{html.escape(cs[from..end].join(""))}\"{hint} loading=\"lazy\">") } else { out.push("<a href=\"{address}\"{hint}>{spans(m, cs[from..end], depth + 1)}</a>") }
+                    i = stop
+                    continue
+                }
+            }
+            text.push(c)
+            i += 1
+            continue
+        }
+        if c == "<" {
+            let mut end = i + 1
+            while end < cs.len() && end < i + 2000 && cs[end] != ">" { end += 1 }
+            if (cs.get(end) or "") == ">" {
+                let inside = cs[(i + 1)..end].join("")
+                if re.matches(r"^(https?://|mailto:)[^\s<]+$", inside) {
+                    put(mut text, mut out)
+                    out.push("<a href=\"{html.escape(inside)}\">{html.escape(inside.remove_prefix("mailto:"))}</a>")
+                    i = end + 1
+                    continue
+                }
+                if m.trusted && re.matches(r"^/?[A-Za-z][^<]*$", inside) {
+                    put(mut text, mut out)
+                    out.push("<{inside}>")
+                    i = end + 1
+                    continue
+                }
+            }
+        }
+        // A bare address
+        if c == "h" && next == "t" && (i == 0 || !is_word(cs[i - 1])) {
+            let head = cs.slice(i, i + 8).join("")
+            if head == "https://" || head.starts_with("http://") {
+                let mut end = i
+                while end < cs.len() && !" \n<>\"\0".contains(cs[end]) { end += 1 }
+                while end > i && ".,;:!?'*_".contains(cs[end - 1]) { end -= 1 }
+                if cs[end - 1] == ")" && !cs[i..end].contains("(") { end -= 1 }
+                put(mut text, mut out)
+                let link = html.escape(cs[i..end].join(""))
+                out.push("<a href=\"{link}\">{link}</a>")
+                i = end
+                continue
+            }
+        }
+        text.push(c)
+        i += 1
+    }
+    put(mut text, mut out)
+    return out.join("")
+}
+fn put(mut text: List<str>, mut out: List<str>) {
+    if !text.is_empty() { out.push(html.escape(text.join(""))) }
+    text.clear()
+}
+
+// ---------------------------------------------------------------- html to markdown
+
+const SILENT = "|script|style|svg|template|noscript|nav|footer|button|select|option|dialog|iframe|canvas|video|audio|head|"
+const SINGLE = "|area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr|"
+
+/// The content of a page as Markdown. If it has a <main>, only that is taken. 'base' makes links complete.
+pub fn from_html(page: str, base: str = "") -> str {
+    let mut text = page
+    if let start = page.index_of("<main") {
+        if let end = page.last_index_of("</main>") { if end > start { text = page.slice(start, end) } }
+    } else if let start = page.index_of("<body") { text = page.slice(start) }
+    let mut out: List<str> = []
+    let mut hidden: List<str> = []
+    let mut lists: List<int> = []
+    let mut link: List<str> = []
+    let mut pre = false
+    let mut row: List<str> = []
+    let mut cell = -1
+    let mut head_done = false
+    let mut in_code = false
+    let mut quotes: List<int> = []
+    for piece in re.find_all(r"""<!--[\s\S]*?-->|<(?:"[^"]*"|'[^']*'|[^'">])*>|[^<]+""", text) {
+        let t = piece.text
+        if !t.starts_with("<") {
+            if !hidden.is_empty() { continue }
+            if pre { out.push(unescape(t)) } else {
+                let words = re.replace(r"\s+", unescape(t), " ")
+                let last = if out.is_empty() { "\n" } else { out[out.len() - 1] }
+                let safe = if in_code { words } else { re.replace(r"<([A-Za-z/!])", words, "\\<$1") }
+                let clean = if last.ends_with("\n") || last.ends_with(" ") { safe.trim_start() } else { safe }
+                if clean != "" { out.push(clean) }
+            }
+            continue
+        }
+        if t.starts_with("<!") { continue }
+        let close = t.starts_with("</")
+        let name = (re.find(r"^</?([A-Za-z0-9-]+)", t) or continue).groups[0].to_lower("en")
+        let single = SINGLE.contains("|{name}|")
+        if !hidden.is_empty() {
+            if single { continue }
+            if close {
+                if hidden[hidden.len() - 1] == name { hidden.pop() }
+            } else if name == hidden[hidden.len() - 1] { hidden.push(name) }
+            continue
+        }
+        if !close && !single && (SILENT.contains("|{name}|") || re.matches(r"""\s(hidden|aria-hidden="true")[\s>]""", t)) {
+            hidden.push(name)
+            continue
+        }
+        match name {
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => out.push(if close { "\n\n" } else { "\n\n{"#".repeat(name.slice(1).to_int() or 1)} " })
+            "p" | "section" | "article" | "div" | "header" | "dl" | "figure" | "form" | "aside" | "details" | "main" => { if cell < 0 && (lists.is_empty() || name != "div") && !after_mark(out) { out.push(if lists.is_empty() { "\n\n" } else { "\n" }) } }
+            "summary" | "dt" => out.push(if close { "**\n" } else { "\n\n**" })
+            "dd" => out.push("\n")
+            "br" => out.push(if cell < 0 { "\0\n" } else { " " })
+            "hr" => out.push("\n\n---\n\n")
+            "strong" | "b" => { if !pre { out.push("**") } }
+            "em" | "i" => { if !pre { out.push("*") } }
+            "del" | "s" => out.push("~~")
+            "code" => {
+                if !pre {
+                    in_code = !close
+                    out.push("`")
+                } else if !close {
+                    // The language is on the <code> inside <pre>.
+                    if let lang = re.find(r"language-([\w+-]+)", t) { out[out.len() - 1] = "\n\n```{lang.groups[0]}\n" }
+                }
+            }
+            "pre" => {
+                pre = !close
+                if close && !out.is_empty() { out[out.len() - 1] = out[out.len() - 1].trim_end("\n") }
+                out.push(if close { "\n```\n\n" } else { "\n\n```\n" })
+            }
+            "blockquote" => {
+                if !close { quotes.push(out.len()) } else if let from = quotes.pop() {
+                    let inside = re.replace(r"\n{3,}", out.skip(from).join("").trim(), "\n\n")
+                    while out.len() > from { out.pop() }
+                    out.push("\n\n{inside.lines().map(l => "> {l}".trim_end(" ")).join("\n")}\n\n")
+                }
+            }
+            "ul" | "ol" => {
+                if close { lists.pop() } else { lists.push(if name == "ol" { 1 } else { 0 }) }
+                if lists.is_empty() || (lists.len() == 1 && !close) { out.push("\n\n") }
+            }
+            "li" => {
+                if !close && !lists.is_empty() {
+                    let n = lists[lists.len() - 1]
+                    out.push("\n{"  ".repeat(lists.len() - 1)}{if n == 0 { "- " } else { "{n}. " }}")
+                    if n > 0 { lists[lists.len() - 1] = n + 1 }
+                }
+            }
+            "a" => {
+                if close {
+                    if let to = link.pop() { out.push(if to == "" { "" } else { "]({to})" }) }
+                } else {
+                    let to = attr(t, "href")
+                    let whole = if to.starts_with("/") { "{base}{to}" } else { to }
+                    link.push(if to.starts_with("#") { "" } else { whole })
+                    if to != "" && !to.starts_with("#") { out.push("[") }
+                }
+            }
+            "img" => {
+                let alt = attr(t, "alt")
+                let from = attr(t, "src")
+                if alt != "" { out.push("![{alt}]({if from.starts_with("/") { base } else { "" }}{from})") }
+            }
+            "table" => {
+                head_done = false
+                out.push("\n\n")
+            }
+            "tr" => {
+                if close {
+                    out.push("| {row.join(" | ")} |\n")
+                    if !head_done { out.push("|{" --- |".repeat(row.len())}\n") }
+                    head_done = true
+                }
+                row.clear()
+            }
+            "td" | "th" => {
+                if close && cell >= 0 {
+                    row.push(out.skip(cell).join("").trim().replace("\n", " ").replace("|", "\\|"))
+                    while out.len() > cell { out.pop() }
+                    cell = -1
+                } else { cell = out.len() }
+            }
+            _ => {}
+        }
+    }
+    let joined = re.replace(r"[ \t]+\n", out.join(""), "\n").replace("\0", "  ")
+    return "{re.replace(r"\n{3,}", joined, "\n\n").trim()}\n"
+}
+/// Is a list mark the last thing that was written?
+fn after_mark(out: List<str>) -> bool => !out.is_empty() && re.matches(r"^\n *(- |\d+\. )$", out[out.len() - 1])
+fn attr(tag: str, name: str) -> str {
+    let found = re.find("\\s{name}\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))", tag) or return ""
+    for g in found.groups { if g != "" { return unescape(g) } }
+    return ""
+}

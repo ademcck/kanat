@@ -1,0 +1,117 @@
+// The Model Context Protocol: lets AI models use a site. It speaks the version without sessions (2026-07-28), and the older ones that begin with 'initialize'.
+const NEW = "2026-07-28"
+const OLD = "|2025-11-25|2025-06-18|2025-03-26|"
+
+pub struct Tool { name: str, about: str, schema: json.Value, changes: bool, needed: List<str> }
+pub struct Answer { status: int, body: str }
+
+fn word(s: str) -> json.Value => json.Value.text(s)
+fn object(pairs: List<(str, json.Value)>) -> json.Value {
+    let mut out: Map<str, json.Value> = [:]
+    for p in pairs { out[p.0] = p.1.clone() }
+    return json.Value.map(out)
+}
+
+/// 'values': "word" is a text that is needed, "most:int?" a number that may be missing
+pub fn tool(name: str, about: str, values: Map<str, str>, changes: bool) -> Tool {
+    if !re.matches(r"^[A-Za-z0-9_.-]{1,64}$", name) { stop("web: '{name}' cannot be the name of a tool, use letters, digits and _") }
+    let mut fields: Map<str, json.Value> = [:]
+    let mut needed: List<str> = []
+    for k, text in values {
+        let (field, given) = k.remove_suffix("?").split_once(":") or (k.remove_suffix("?"), "text")
+        let kind = match given.trim() {
+            "text" => "string"
+            "int" => "integer"
+            "float" => "number"
+            "bool" => "boolean"
+            other => {
+                stop("web: the tool '{name}' has a value of the unknown kind '{other}', there are text, int, float and bool")
+                ""
+            }
+        }
+        fields[field.trim()] = object([("type", word(kind)), ("description", word(text))])
+        if !k.ends_with("?") { needed.push(field.trim()) }
+    }
+    let schema = object([("type", word("object")), ("properties", json.Value.map(fields)), ("required", json.value(needed)), ("additionalProperties", json.Value.bool(false))])
+    return Tool(name: name, about: about, schema: schema, changes: changes, needed: needed)
+}
+
+fn result(id: json.Value, take pairs: List<(str, json.Value)>, server: json.Value, modern: bool) -> Answer {
+    let mut all = pairs
+    if modern {
+        all.push(("resultType", word("complete")))
+        all.push(("_meta", object([("io.modelcontextprotocol/serverInfo", server.clone())])))
+    }
+    return Answer(status: 200, body: json.stringify(object([("jsonrpc", word("2.0")), ("id", id.clone()), ("result", object(all))])))
+}
+fn problem(id: json.Value, status: int, code: int, message: str, more: json.Value) -> Answer {
+    let mut e = [("code", json.Value.int(code)), ("message", word(message))]
+    if !more.is_null() { e.push(("data", more.clone())) }
+    return Answer(status: status, body: json.stringify(object([("jsonrpc", word("2.0")), ("id", id.clone()), ("error", object(e))])))
+}
+fn plain(value: str) -> str {
+    // Names that are not plain letters are sent as =?base64?...?=
+    if !value.starts_with("=?base64?") || !value.ends_with("?=") { return value }
+    return base64.decode(value.remove_prefix("=?base64?").remove_suffix("?=")) or value
+}
+
+/// Answers one message. 'run' calls a tool and gives its text.
+pub fn answer(name: str, about: str, tools: List<Tool>, body: str, header: fn(str) -> str, run: fn(str, json.Value) -> str!) -> Answer {
+    let null = json.Value.null
+    let m: json.Value = json.parse(body) or return problem(null, 400, -32700, "the message is not json", null)
+    let method = m.get("method").to_text() or return problem(null, 400, -32600, "the message has no method", null)
+    let id = m.get("id")
+    let params = m.get("params")
+    let server = object([("name", word(name)), ("version", word("1.0.0"))])
+    let cans = object([("tools", object([]))])
+    if id.is_null() { return Answer(status: 202, body: "") }
+
+    if method == "initialize" {
+        let asked = params.get("protocolVersion").to_text() or ""
+        let version = if asked != "" && OLD.contains("|{asked}|") { asked } else { "2025-11-25" }
+        return result(id, [("protocolVersion", word(version)), ("capabilities", cans), ("serverInfo", server.clone()), ("instructions", word(about))], server, false)
+    }
+    // The names in _meta contain dots, so 'get' with a path cannot find them.
+    let meta = params.get("_meta").to_map()
+    let inside = if meta.contains("io.modelcontextprotocol/protocolVersion") { meta["io.modelcontextprotocol/protocolVersion"].to_text() or "" } else { "" }
+    let outside = header("mcp-protocol-version")
+    let modern = inside != "" || outside == NEW
+    if modern {
+        let version = if inside == "" { outside } else { inside }
+        if version != NEW { return problem(id, 400, -32022, "Unsupported protocol version", object([("supported", json.value([NEW])), ("requested", word(version))])) }
+        if inside != outside { return problem(id, 400, -32020, "Header mismatch: MCP-Protocol-Version does not match the message", null) }
+        if header("mcp-method") != method { return problem(id, 400, -32020, "Header mismatch: Mcp-Method does not match the message", null) }
+        if method == "tools/call" && plain(header("mcp-name")) != (params.get("name").to_text() or "") { return problem(id, 400, -32020, "Header mismatch: Mcp-Name does not match the message", null) }
+    } else if outside != "" && !OLD.contains("|{outside}|") {
+        return problem(id, 400, -32022, "Unsupported protocol version", object([("supported", json.value([NEW, "2025-11-25"])), ("requested", word(outside))]))
+    }
+    let fresh = if modern { [("ttlMs", json.Value.int(300000)), ("cacheScope", word("public"))] } else { [] }
+    match method {
+        "ping" if !modern => return result(id, [], server, false)
+        "server/discover" => {
+            let mut all = [("supportedVersions", json.value([NEW])), ("capabilities", cans), ("instructions", word(about))]
+            for f in fresh { all.push(f.clone()) }
+            return result(id, all, server, true)
+        }
+        "tools/list" => {
+            let list = tools.map(t => object([("name", word(t.name)), ("description", word(t.about)), ("inputSchema", t.schema.clone()), ("annotations", object([("readOnlyHint", json.Value.bool(!t.changes))]))]))
+            let mut all = [("tools", json.Value.list(list))]
+            for f in fresh { all.push(f.clone()) }
+            return result(id, all, server, modern)
+        }
+        "tools/call" => {
+            let want = params.get("name").to_text() or ""
+            let i = tools.position(t => t.name == want) or return problem(id, if modern { 400 } else { 200 }, -32602, "there is no tool '{want}'", null)
+            let given = params.get("arguments")
+            let missing = tools[i].needed.filter(n => given.get(n).is_null())
+            // The model reads this and can try again.
+            if !missing.is_empty() { return said(id, "missing: {missing.join(", ")}", true, server, modern) }
+            return match run(want, given) {
+                ok(text) => said(id, text, false, server, modern)
+                err(e) => said(id, "{e}", true, server, modern)
+            }
+        }
+        _ => return problem(id, if modern { 404 } else { 200 }, -32601, "Method not found", null)
+    }
+}
+fn said(id: json.Value, text: str, failed: bool, server: json.Value, modern: bool) -> Answer => result(id, [("content", json.Value.list([object([("type", word("text")), ("text", word(text))])])), ("isError", json.Value.bool(failed))], server, modern)

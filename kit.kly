@@ -1,0 +1,219 @@
+// The components, styles and scripts that come with the package.
+// A file with the same name in the project's own templates replaces a component: templates/card.html is then <Card>.
+const PAGE = r"""<!doctype html>
+<html lang="{lang}" data-theme="{theme or none}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{if title && title != site.name { title } else { site.name }}{if title && title != site.name { " · " }}{if title && title != site.name { site.name }}</title>
+<meta if="about or site.about" name="description" content="{about or site.about}">
+<template if="site.url">
+<link rel="canonical" href="{site.url}{path}">
+<meta property="og:url" content="{site.url}{path}">
+<meta if="image" property="og:image" content="{site.url}{asset(image)}">
+</template>
+<meta property="og:title" content="{title or site.name}">
+<meta property="og:site_name" content="{site.name}">
+<meta property="og:type" content="{type or "website"}">
+<meta if="about or site.about" property="og:description" content="{about or site.about}">
+<meta name="twitter:card" content="{if image { "summary_large_image" } else { "summary" }}">
+<meta if="hidden" name="robots" content="noindex">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="{icon or "/_web/icon.svg"}">
+<link rel="alternate" type="application/atom+xml" href="/feed.xml" title="{site.name}">
+<link if="!plain" rel="stylesheet" href="/_web/web.css">
+<link for="s in styles or none" rel="stylesheet" href="{asset(s)}">
+<link if="style" rel="stylesheet" href="{asset(style or "")}">
+<script src="/_web/web.js" defer></script>
+<script if="script" src="{asset(script or "")}" defer></script>
+<script if="facts" type="application/ld+json" json="{facts}"></script>
+<slot name="head"/>
+</head>
+<body {..rest}>
+<a class="skip" href="#content">{t("page.skip")}</a>
+<slot name="top"/>
+<Flash/>
+<main id="content"><slot/></main>
+<slot name="bottom"/>
+</body>
+</html>
+"""
+
+const DOCS = r"""<Page title="{doc.title}" about="{doc.about}" type="article">
+<Nav slot="top"/>
+<div class="docs">
+<aside class="docs-nav"><details open><summary>{t("page.menu")}</summary><nav aria-label="{t("page.menu")}"><a for="n in nav" href="{n.path}" aria-current="{if n.active { "page" }}">{n.title}</a></nav></details></aside>
+<article class="prose">{raw(doc.html)}
+<nav class="pager" aria-label="{t("page.next")}"><a if="previous" href="{previous.path}" rel="prev"><small>{t("page.previous")}</small>{previous.title}</a><a if="next" href="{next.path}" rel="next"><small>{t("page.next")}</small>{next.title}</a></nav></article>
+<Toc items="{doc.toc}"/>
+</div>
+</Page>"""
+
+pub fn templates() -> Map<str, str> => [
+    "page": PAGE,
+    "docs": DOCS,
+    "flash": r"""<p if="flash" class="alert alert-{flash.kind}" role="status" data-flash>{flash.text}</p>""",
+    "nav": r"""<header class="nav"><div class="wrap"><a class="brand" href="/"><slot name="brand">{site.name}</slot></a><nav if="slots.body or links" aria-label="{t("page.menu")}"><a for="l in links or none" href="{l.path}" aria-current="{if l.path == path { "page" }}">{l.title}</a><slot/></nav></div></header>""",
+    "footer": r"""<footer class="footer"><div class="wrap"><slot><p>{site.name}</p></slot></div></footer>""",
+    "hero": r"""<section class="hero" {..rest}><div class="wrap"><p if="label" class="label">{label}</p><h1>{title}</h1><p if="text" class="lead">{text}</p><div if="slots.body" class="row"><slot/></div><slot name="art"/></div></section>""",
+    "section": r"""<section class="section" {..rest}><div class="wrap"><h2 if="title">{title}</h2><p if="text" class="lead">{text}</p><slot/></div></section>""",
+    "grid": r"""<div class="grid" style="--min:{min or "16rem"}" {..rest}><slot/></div>""",
+    "stack": r"""<div class="stack" {..rest}><slot/></div>""",
+    "row": r"""<div class="row" {..rest}><slot/></div>""",
+    "card": r"""<article class="card" {..rest}><h3 if="title"><a if="href" href="{href}">{title}</a><template else>{title}</template></h3><slot/><footer if="slots.footer"><slot name="footer"/></footer></article>""",
+    "button": r"""<a if="href" class="button button-{kind or "main"}" href="{href}" {..rest}><slot/></a><button else class="button button-{kind or "main"}" type="{type or "submit"}" {..rest}><slot/></button>""",
+    "alert": r"""<div class="alert alert-{kind or "info"}" role="{if kind == "error" { "alert" } else { "status" }}" {..rest}><strong if="title">{title}</strong><slot/></div>""",
+    "badge": r"""<span class="badge badge-{kind or "info"}" {..rest}><slot/></span>""",
+    "field": r"""<div class="field"><label for="f-{name}">{label}</label><textarea if="type == 'textarea'" id="f-{name}" name="{name}" aria-invalid="{if form.errors.contains(name) { "true" }}" aria-describedby="{if form.errors.contains(name) { "e-{name}" }}" {..rest}>{form.values.get(name) or value or ""}</textarea><select else-if="options" id="f-{name}" name="{name}" aria-invalid="{if form.errors.contains(name) { "true" }}" {..rest}><option for="key, text in options" value="{key}" selected="{key == (form.values.get(name) or value or "")}">{text}</option></select><input else id="f-{name}" name="{name}" type="{type or "text"}" value="{if type != 'password' { form.values.get(name) or value or "" }}" aria-invalid="{if form.errors.contains(name) { "true" }}" aria-describedby="{if form.errors.contains(name) { "e-{name}" }}" {..rest}><small if="help">{help}</small><p if="form.errors.contains(name)" class="error" id="e-{name}">{form.errors.get(name)}</p></div>""",
+    "check": r"""<label class="check"><input type="checkbox" name="{name}" value="true" checked="{if checked { true } else { (form.values.get(name) or '') == 'true' }}" {..rest}> <span><slot/></span></label>""",
+    "table": r"""<div class="table" {..rest}><table><caption if="title">{title}</caption><thead if="head"><tr><th for="h in head" scope="col">{h}</th></tr></thead><tbody><tr for="r in rows or none"><td for="c in r">{c}</td></tr><slot/></tbody></table></div>""",
+    "accordion": r"""<div class="accordion" {..rest}><details for="i in items" name="{name or none}"><summary>{i.title}</summary><p>{i.text}</p></details></div>""",
+    "dialog": r"""<dialog id="{id}" class="dialog" aria-label="{title}" closedby="any"><header><h2>{title}</h2><form method="dialog"><button class="button button-quiet" aria-label="×">×</button></form></header><slot/></dialog>""",
+    "stats": r"""<dl class="stats" {..rest}><div for="i in items"><dt>{i.title}</dt><dd>{i.value}</dd></div></dl>""",
+    "code": r"""<figure class="code" {..rest}><figcaption if="title">{title}</figcaption><pre><code>{text}</code></pre><button type="button" class="copy" data-copy>⧉</button></figure>""",
+    "crumbs": r"""<nav class="crumbs" aria-label="breadcrumb"><ol><li for="i in items"><a if="i.path" href="{i.path}">{i.title}</a><span else aria-current="page">{i.title}</span></li></ol></nav>""",
+    "pages": r"""<nav class="row pages" if="last > 1" aria-label="pages"><a if="now > 1" class="button button-quiet" rel="prev" href="{href}{now - 1}">←</a><span>{now} / {last}</span><a if="now < last" class="button button-quiet" rel="next" href="{href}{now + 1}">→</a></nav>""",
+    "toc": r"""<aside class="toc" if="items.len() > 2"><p>{t("page.contents")}</p><nav><a for="h in items" if="h.level > 1 && h.level < 4" class="toc-{h.level}" href="#{h.id}">{h.text}</a></nav></aside>""",
+    "empty": r"""<div class="empty" {..rest}><p><strong>{title}</strong></p><slot/></div>""",
+    "avatar": r"""<img if="src" class="avatar" src="{src}" alt="{name}" loading="lazy" width="40" height="40"><span else class="avatar" role="img" aria-label="{name}">{name.slice(0, 1).to_upper()}</span>""",
+    "auth": r"""<Page title="{title}" hidden><Nav slot="top"/><div class="auth"><form method="post" class="card stack"><h1>{title}</h1><Alert if="problem" kind="error">{problem}</Alert><slot/></form><p if="slots.more"><slot name="more"/></p></div></Page>""",
+    "login": r"""<Auth title="{t("account.login")}"><Field form="{form or none}" name="email" type="email" label="{t("account.email")}" autocomplete="username" required/><Field form="{form or none}" name="password" type="password" label="{t("account.password")}" autocomplete="current-password" required/><Button>{t("account.login")}</Button><a if="signup" slot="more" href="/signup">{t("account.to_signup")}</a></Auth>""",
+    "signup": r"""<Auth title="{t("account.signup")}"><Field form="{form or none}" name="name" label="{t("account.name")}" autocomplete="name"/><Field form="{form or none}" name="email" type="email" label="{t("account.email")}" autocomplete="username" required/><Field form="{form or none}" name="password" type="password" label="{t("account.password")}" autocomplete="new-password" minlength="8" required/><Button>{t("account.signup")}</Button><a slot="more" href="/login">{t("account.to_login")}</a></Auth>""",
+    "logout": r"""<form method="post" action="/logout"><button class="button button-quiet"><slot>{t("account.logout")}</slot></button></form>""",
+    "dashboard": r"""<Page title="{title}" hidden><Nav slot="top"/><div class="dash"><aside><nav aria-label="{t("page.menu")}"><a for="l in links or none" href="{l.path}" aria-current="{if l.path == path { "page" }}">{l.title}</a><slot name="side"/></nav></aside><div class="dash-body"><header class="row"><h1>{title}</h1><slot name="actions"/></header><slot/></div></div></Page>""",
+    "error": r"""<Page title="{title}" hidden><Nav slot="top"/><div class="wrap errorpage"><p class="big">{status}</p><h1>{title}</h1><pre if="message">{message}</pre><Button href="/">{t("error.home")}</Button></div></Page>"""
+]
+
+const CSS = r"""/* Kolay web. Everything is in a layer, so any rule of your own wins. Change the colors by setting the variables on :root. */
+@layer web{
+:root{color-scheme:light dark;--hue:250;--accent:light-dark(oklch(.5 .2 var(--hue)),oklch(.78 .14 var(--hue)));--on-accent:light-dark(#fff,#0b0b10);--bg:light-dark(#fff,#0f1014);--bg2:light-dark(#f6f6f8,#17181e);--fg:light-dark(#16171d,#ececf1);--fg2:light-dark(#5b5d6b,#a2a4b3);--line:light-dark(#e3e3e9,#2a2c36);--good:light-dark(#17723b,#6fd694);--bad:light-dark(#b3261e,#ff9b92);--warn:light-dark(#8a5a00,#f0c261);--radius:.7rem;--wrap:70rem;--font:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,"Cascadia Code",Consolas,monospace}
+[data-theme=light]{color-scheme:light}[data-theme=dark]{color-scheme:dark}
+@view-transition{navigation:auto}::view-transition{pointer-events:none}::view-transition-group(*){animation-duration:.12s}
+*,::before,::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:none;text-size-adjust:none;scroll-padding-top:5rem;font:100%/1.6 var(--font);background:var(--bg);color:var(--fg)}
+body{margin:0;min-height:100svh;display:flex;flex-direction:column}main{flex:1}
+h1,h2,h3,h4{line-height:1.2;text-wrap:balance;margin:0 0 .6em;letter-spacing:-.015em}h1{font-size:clamp(1.9rem,1.3rem + 2.6vw,3rem)}h2{font-size:clamp(1.45rem,1.2rem + 1.1vw,2rem)}h3{font-size:1.15rem}
+p{text-wrap:pretty;margin:0 0 1em}a{color:var(--accent);text-underline-offset:.18em}img,video,svg{max-width:100%;height:auto}
+:focus-visible{outline:.18rem solid var(--accent);outline-offset:.15rem}
+.wrap{width:min(100% - 2.5rem,var(--wrap));margin-inline:auto}.skip{position:absolute;inset-inline-start:-99rem}.skip:focus{inset-inline-start:1rem;top:1rem;background:var(--bg);padding:.6rem 1rem;z-index:9}
+.row{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center}.stack{display:grid;gap:1rem}.grid{display:grid;gap:1.25rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--min)),1fr))}
+.lead{color:var(--fg2);font-size:1.15rem;max-width:44rem}.label{color:var(--accent);font-weight:600}
+.nav{position:sticky;top:0;z-index:5;background:color-mix(in oklab,var(--bg) 88%,transparent);backdrop-filter:blur(.7rem);border-bottom:1px solid var(--line)}.nav .wrap{display:flex;gap:1.5rem;align-items:center;min-height:3.75rem;flex-wrap:wrap;padding-block:.5rem;row-gap:.25rem}.nav .brand{font-weight:700;color:var(--fg);text-decoration:none;margin-inline-end:auto}.nav nav{display:flex;gap:1.25rem;flex-wrap:wrap;align-items:center}.nav nav a:not(.button){color:var(--fg2);text-decoration:none}.nav nav a:hover,.nav nav a[aria-current]{color:var(--fg)}
+.footer{border-top:1px solid var(--line);padding-block:2rem;color:var(--fg2);margin-top:4rem}
+.hero{padding-block:clamp(3rem,9vw,7rem)}.section{padding-block:clamp(2rem,6vw,4rem)}
+.card{background:var(--bg2);border:1px solid var(--line);border-radius:var(--radius);padding:1.4rem;container-type:inline-size}.card>:last-child:not(h3){margin-bottom:0}.card h3 a{color:inherit;text-decoration:none}.card h3 a:hover{text-decoration:underline}
+.button{display:inline-flex;align-items:center;justify-content:center;gap:.5rem;min-height:2.75rem;padding:.5rem 1.15rem;border-radius:var(--radius);border:1px solid transparent;font:inherit;font-weight:600;text-decoration:none;cursor:pointer;transition:filter .15s}.button:hover{filter:brightness(1.1)}.button[disabled]{opacity:.5;cursor:default}.button-main{background:var(--accent);color:var(--on-accent)}.button-quiet{background:transparent;border-color:var(--line);color:var(--fg)}.button-danger{background:var(--bad);color:var(--bg)}
+.field{display:grid;gap:.35rem}.field label{font-weight:600}.field input,.field select,.field textarea{font:inherit;color:inherit;background:var(--bg);border:1px solid color-mix(in oklab,var(--fg2) 65%,var(--bg));border-radius:calc(var(--radius) * .7);padding:.6rem .8rem;min-height:2.75rem;width:100%}.field textarea{min-height:8rem;field-sizing:content;resize:vertical}.field [aria-invalid]{border-color:var(--bad)}.field small{color:var(--fg2)}.error{color:var(--bad);margin:0;font-size:.92rem}.check{display:flex;gap:.6rem;align-items:baseline}
+.alert{border:1px solid;border-inline-start-width:.3rem;border-radius:calc(var(--radius) * .6);padding:.8rem 1rem;margin:1rem auto;color:var(--accent);background:color-mix(in oklab,currentColor 7%,var(--bg))}.alert strong{display:block}body>.alert{width:min(100% - 2.5rem,var(--wrap))}.alert-success{color:var(--good)}.alert-error{color:var(--bad)}.alert-warning{color:var(--warn)}
+.badge{display:inline-block;place-self:start;font-size:.8rem;font-weight:600;padding:.1rem .6rem;border-radius:9rem;border:1px solid;color:var(--accent)}.badge-success{color:var(--good)}.badge-error{color:var(--bad)}.badge-warning{color:var(--warn)}
+.table{overflow-x:auto;margin-block:1rem}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{text-align:start;padding:.6rem .8rem;border-bottom:1px solid var(--line)}th{font-size:.9rem;color:var(--fg2)}td.right,th.right{text-align:end}td.center,th.center{text-align:center}caption{text-align:start;font-weight:600;padding:.5rem .8rem}
+.accordion details{border-bottom:1px solid var(--line);padding-block:.9rem}.accordion summary{font-weight:600;cursor:pointer}.accordion p{margin:.6rem 0 0;color:var(--fg2)}
+.dialog{border:1px solid var(--line);border-radius:var(--radius);background:var(--bg);color:var(--fg);padding:1.4rem;width:min(100% - 2rem,34rem)}.dialog::backdrop{background:#0008}.dialog header{display:flex;justify-content:space-between;align-items:start}
+.stats{display:flex;flex-wrap:wrap;gap:2.5rem;margin:0}.stats div{display:flex;flex-direction:column-reverse}.stats dd{margin:0;font-size:2rem;font-weight:700;line-height:1.2}.stats dt{color:var(--fg2)}
+code,pre{font-family:var(--mono);font-size:.92em}:not(pre)>code{background:var(--bg2);border-radius:.3rem;padding:.1em .35em}pre{background:var(--bg2);border:1px solid var(--line);border-radius:var(--radius);padding:1rem 1.2rem;overflow-x:auto;margin:0 0 1.2rem;tab-size:4}.code{position:relative;margin:0 0 1.2rem}.code pre{margin:0}.code figcaption{color:var(--fg2);font-size:.9rem;margin-bottom:.4rem}.copy{position:absolute;inset-inline-end:.6rem;bottom:.6rem;border:1px solid var(--line);background:var(--bg);color:var(--fg2);border-radius:.4rem;min-width:2rem;min-height:2rem;cursor:pointer}
+.crumbs ol{display:flex;flex-wrap:wrap;gap:.5rem;list-style:none;margin:0;padding:0;color:var(--fg2)}.crumbs li+li::before{content:"/";margin-inline-end:.5rem}
+.avatar{display:inline-grid;place-items:center;width:2.5rem;height:2.5rem;border-radius:50%;background:var(--accent);color:var(--on-accent);font-weight:700;object-fit:cover}.empty{text-align:center;padding:3rem 1rem;border:1px dashed var(--line);border-radius:var(--radius);color:var(--fg2)}
+.auth{width:min(100% - 2.5rem,25rem);margin:clamp(2rem,10vh,7rem) auto}.auth>p{margin-top:1rem}.auth h1{font-size:1.5rem;margin:0}.errorpage{padding-block:5rem}.errorpage .big{font-size:1.2rem;color:var(--accent);font-weight:700;margin:0}.errorpage pre{white-space:pre-wrap}
+.dash{display:grid;grid-template-columns:14rem 1fr;min-height:100%}.dash aside{border-inline-end:1px solid var(--line);padding:1.5rem 1rem}.dash-body{padding:1.5rem clamp(1rem,3vw,2.5rem);min-width:0}.dash-body>header{justify-content:space-between;margin-bottom:1.5rem}.dash-body h1{font-size:1.6rem;margin:0}
+.dash aside nav,.docs-nav nav,.toc nav{display:grid;gap:.15rem}.dash nav a,.docs-nav nav a{padding:.45rem .7rem;border-radius:.5rem;color:var(--fg2);text-decoration:none}.dash nav a:hover,.docs-nav nav a:hover{color:var(--fg);background:var(--bg2)}.dash nav a[aria-current],.docs-nav nav a[aria-current]{background:var(--bg2);color:var(--fg);font-weight:600}
+.docs{display:grid;grid-template-columns:15rem minmax(0,1fr) 13rem;gap:2.5rem;width:min(100% - 2.5rem,84rem);margin:2rem auto}.docs-nav,.toc{position:sticky;top:5rem;align-self:start;max-height:calc(100svh - 6rem);overflow:auto;font-size:.95rem}.docs-nav summary{display:none}.toc p{font-weight:600;margin:0 0 .5rem}.toc a{color:var(--fg2);text-decoration:none;padding-block:.2rem}.toc a:hover{color:var(--fg)}.toc-3{padding-inline-start:.9rem}
+.prose{max-width:46rem}.prose h2{margin-top:2.2em}.prose h3{margin-top:1.8em}.prose li{margin-block:.3em}.prose blockquote{margin:1.2rem 0;padding-inline-start:1rem;border-inline-start:.25rem solid var(--line);color:var(--fg2)}.note{border-inline-start:.3rem solid var(--accent);background:var(--bg2);border-radius:.4rem;padding:.9rem 1.1rem;margin-block:1.2rem}.note>:last-child{margin-bottom:0}.note-warning,.note-caution{border-color:var(--warn)}.note-tip{border-color:var(--good)}.task{list-style:none;margin-inline-start:-1.4em}hr{border:0;border-top:1px solid var(--line);margin-block:2rem}
+.pager{display:flex;gap:1rem;margin-top:3rem}.pager a{flex:1;border:1px solid var(--line);border-radius:var(--radius);padding:.9rem 1.1rem;text-decoration:none;font-weight:600}.pager small{display:block;color:var(--fg2);font-weight:400}.pager [rel=next]{text-align:end}
+@media(max-width:70rem){.docs{grid-template-columns:14rem minmax(0,1fr)}.toc{display:none}}
+@media(max-width:48rem){.docs,.dash{grid-template-columns:minmax(0,1fr);gap:1rem}.docs-nav{position:static;max-height:none}.docs-nav summary{display:block;font-weight:600;padding-block:.5rem;cursor:pointer}.dash aside{border:0;border-bottom:1px solid var(--line);padding:.75rem 1rem}.dash aside nav{display:flex;overflow-x:auto}}
+@media(prefers-reduced-motion:reduce){*,::before,::after{animation:none!important;transition:none!important}@view-transition{navigation:none}}
+@media print{.nav,.docs-nav,.toc,.footer,.pager{display:none}.docs{display:block}}
+}
+"""
+
+const JS = r"""// Kolay web. Pages work without this file, it only makes them smoother.
+// <a data-swap="#list"> and <form data-swap="#list">: only that part of the page is exchanged.
+// data-every="5" on an element with an id: it is fetched again every 5 seconds.
+(() => {
+  const swap = (ids, html, move) => {
+    const next = new DOMParser().parseFromString(html, "text/html")
+    const run = () => {
+      for (const id of ids) {
+        const from = next.querySelector(id), to = document.querySelector(id)
+        if (from && to) to.replaceWith(document.adoptNode(from))
+      }
+      const flash = next.querySelector("[data-flash]"), old = document.querySelector("[data-flash]")
+      old?.remove()
+      if (flash) document.querySelector("main")?.before(document.adoptNode(flash))
+      if (next.title) document.title = next.title
+    }
+    const active = document.activeElement?.id
+    const done = () => { if (active && !document.activeElement?.id) document.getElementById(active)?.focus() }
+    if (move && document.startViewTransition) document.startViewTransition(run).updateCallbackDone.then(done)
+    else { run(); done() }
+  }
+  const load = async (el, url, options, push) => {
+    const ids = el.dataset.swap.split(",").map(s => s.trim())
+    el.setAttribute("aria-busy", "true")
+    try {
+      const r = await fetch(url, { ...options, headers: { Accept: "text/html" } })
+      if (!(r.headers.get("content-type") || "").includes("text/html")) throw 0
+      swap(ids, await r.text(), true)
+      // A redirect means that the form was accepted.
+      if (options.method && r.redirected && el.isConnected) el.reset()
+      if (push) history.pushState({ swap: el.dataset.swap }, "", r.url)
+    } catch {
+      // A form is never sent twice.
+      options.method ? location.reload() : location.assign(url)
+    }
+    finally { el.removeAttribute("aria-busy") }
+  }
+  addEventListener("click", e => {
+    const copy = e.target.closest("[data-copy]")
+    if (copy) navigator.clipboard?.writeText(copy.parentElement.querySelector("code").textContent).then(() => { copy.textContent = "✓"; setTimeout(() => copy.textContent = "⧉", 1500) })
+    const open = e.target.closest("[data-open]")
+    if (open) document.getElementById(open.dataset.open)?.showModal()
+    const a = e.target.closest("a[data-swap]")
+    if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || a.origin !== location.origin) return
+    e.preventDefault()
+    load(a, a.href, {}, true)
+  })
+  addEventListener("submit", e => {
+    const f = e.target
+    if (f.dataset.ask && !confirm(f.dataset.ask)) return e.preventDefault()
+    if (!f.dataset.swap || e.defaultPrevented) return
+    e.preventDefault()
+    const data = new FormData(f, e.submitter), get = f.method !== "post"
+    const plain = f.enctype === "multipart/form-data" ? data : new URLSearchParams(data)
+    if (get) load(f, f.action.split("?")[0] + "?" + plain, {}, true)
+    else load(f, f.action, { method: "POST", body: plain }, false)
+  })
+  addEventListener("popstate", () => location.reload())
+  for (const el of document.querySelectorAll("[data-every][id]")) {
+    const id = el.id
+    setInterval(async () => {
+      if (document.hidden) return
+      const r = await fetch(location.href, { headers: { Accept: "text/html" } }).catch(() => null)
+      if (r?.ok) swap(["#" + CSS.escape(id)], await r.text(), false)
+    }, Math.max(1, +el.dataset.every) * 1000)
+  }
+})()
+"""
+
+const DEV = r"""// While you work on the site: loads the page again when a file changes.
+(() => {
+  let last
+  const look = async () => {
+    try {
+      const now = await (await fetch("/_web/live", { cache: "no-store" })).text()
+      if (last && now !== last) location.reload()
+      last = now
+    } catch {}
+    setTimeout(look, 700)
+  }
+  look()
+})()
+"""
+
+pub fn files() -> Map<str, str> => [
+    "web.css": CSS,
+    "web.js": JS,
+    "dev.js": DEV,
+    "icon.svg": r"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#4f46e5"/><path d="M10 7v18M22 8l-9 8 9 9" stroke="#fff" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>""",
+    "rules.json": r"""{"prefetch":[{"where":{"and":[{"href_matches":"/*"},{"not":{"selector_matches":"[rel~=nofollow],[download],[data-no-preload]"}}]},"eagerness":"moderate"}]}"""
+]

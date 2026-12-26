@@ -1,0 +1,41 @@
+// Helpers for a database in a file.
+/// Opens the database with the settings a website wants: readers do not wait for writers, and references are checked.
+pub fn open(path: str) -> sqlite.Db! {
+    let db = sqlite.open(path)?
+    db.script("pragma journal_mode = wal; pragma synchronous = normal; pragma foreign_keys = on; pragma busy_timeout = 5000;")?
+    return db
+}
+
+/// Brings the tables up to date. Each step runs once, in its order, and is remembered in the database.
+/// Never change a step that has run somewhere, add a new one at the end: data.migrate(db, ["create table notes (...)", "alter table notes add column done int"])
+pub fn migrate(db: sqlite.Db, steps: List<str>, name: str = "app") -> int! {
+    db.run("create table if not exists _steps (name text, n int, hash text, at text, primary key (name, n))")?
+    let done: List<str> = db.query("select hash from _steps where name = {name} order by n")?
+    if done.len() > steps.len() { fail "the database knows {done.len()} steps of '{name}', but the program has only {steps.len()}. It was made by a newer version" }
+    for i, step in steps {
+        let mark = hash.sha256(step.words().join(" "))
+        if i < done.len() {
+            if done[i] != mark { fail "step {i + 1} of '{name}' was changed after it had run. Put it back as it was and add a new step at the end" }
+            continue
+        }
+        db.begin()?
+        match run(db, step, name, i, mark) {
+            ok(_) => db.commit()?
+            err(e) => {
+                db.rollback()?
+                fail "step {i + 1} of '{name}' failed: {e}"
+            }
+        }
+    }
+    return steps.len() - done.len()
+}
+fn run(db: sqlite.Db, step: str, name: str, i: int, mark: str) -> void! {
+    db.script(step)?
+    let now = date.utc().iso()
+    db.run("insert into _steps (name, n, hash, at) values ({name}, {i}, {mark}, {now})")?
+}
+
+/// Writes a copy of the database to a new file, also while it is used.
+pub fn backup(db: sqlite.Db, path: str) -> void! {
+    db.run("vacuum into {path}")?
+}

@@ -1,0 +1,730 @@
+// Pages: HTML files with {values}, 'if' and 'for' attributes, and components written as <Card>.
+// A file is read once into a tree of nodes. Everything between two changing places is a single text, so showing a page is mostly copying.
+/// A piece of a page
+pub enum Node {
+    text(value: str)
+    show(value: Expr, at: str)
+    attr(name: str, parts: List<Part>, at: str)
+    rest
+    json(value: Expr, at: str)
+    each(first: str, second: str, list: Expr, body: List<Node>, at: str)
+    branch(cases: List<Case>)
+    component(name: str, props: List<Prop>, slots: List<Slot>, at: str)
+    slot(name: str, body: List<Node>)
+    inline(kind: str, hash: str)
+}
+pub struct Case { check: Expr, body: List<Node> }
+pub struct Prop { name: str, parts: List<Part> }
+pub struct Slot { name: str, body: List<Node> }
+/// A piece of an attribute
+pub enum Part {
+    text(value: str)
+    value(value: Expr)
+}
+/// What is written in {}
+pub enum Expr {
+    value(value: json.Value)
+    path(names: List<str>)
+    not(value: Expr)
+    pair(op: str, a: Expr, b: Expr)
+    call(on: Expr?, name: str, args: List<Expr>)
+    choose(check: Expr, yes: Expr, no: Expr)
+    join(parts: List<Part>)
+}
+/// A file that was read
+pub struct Template {
+    name: str
+    nodes: List<Node>
+    /// The names the file uses. Attributes of a component that are not among them are in {..rest}.
+    names: Set<str> = []
+}
+
+const VOID = "|area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr|"
+const LINKS = "|href|src|action|formaction|poster|cite|data|ping|xlink:href|"
+
+fn is_void(tag: str) -> bool => VOID.contains("|{tag}|")
+fn is_space(c: str) -> bool => c == " " || c == "\n" || c == "\t" || c == "\r"
+fn is_letter(c: str) -> bool => c.is_letters() || c == "_"
+fn is_name(c: str) -> bool => is_letter(c) || c.is_digits()
+
+// ---------------------------------------------------------------- reading a file
+
+struct Reader {
+    file: str
+    chars: List<str>
+    pos: int = 0
+    line: int = 1
+    names: Set<str> = []
+    /// Turns "/static/app.css" into the name with the hash
+    assets: Map<str, str>
+
+    fn at(self) -> str => "{self.file}:{self.line}"
+    fn done(self) -> bool => self.pos >= self.chars.len()
+    fn peek(self, ahead: int = 0) -> str => self.chars.get(self.pos + ahead) or ""
+    fn next(mut self) -> str {
+        let c = self.chars.get(self.pos) or ""
+        self.pos += 1
+        if c == "\n" { self.line += 1 }
+        return c
+    }
+    fn sees(self, text: str) -> bool {
+        let mut i = self.pos
+        for c in text.chars() {
+            if (self.chars.get(i) or "") != c { return false }
+            i += 1
+        }
+        return true
+    }
+    fn skip(mut self, count: int) {
+        for i in 0..count { self.next() }
+    }
+    fn space(mut self) {
+        while is_space(self.peek()) { self.next() }
+    }
+    /// Everything up to this text, which is passed over too.
+    fn until(mut self, end: str, what: str) -> str! {
+        let at = self.at()
+        let mut out: List<str> = []
+        while !self.sees(end) {
+            if self.done() { fail "{at}: {what} is not closed, '{end}' is missing" }
+            out.push(self.next())
+        }
+        self.skip(end.len())
+        return out.join("")
+    }
+    /// The inside of {...}. The reader is behind the '{'.
+    fn braces(mut self) -> str! {
+        let at = self.at()
+        let mut out: List<str> = []
+        let mut depth = 0
+        let mut quote = ""
+        while true {
+            if self.done() { fail "{at}: '\{' is not closed. For the sign itself write \\\{" }
+            let c = self.next()
+            if quote != "" {
+                if c == "\\" {
+                    out.push(c)
+                    out.push(self.next())
+                    continue
+                }
+                if c == quote { quote = "" }
+            } else if c == "\"" || c == "'" { quote = c } else if c == "\{" { depth += 1 } else if c == "}" {
+                if depth == 0 { return out.join("") }
+                depth -= 1
+            }
+            out.push(c)
+        }
+        return ""
+    }
+    fn expression(mut self, text: str, at: str) -> Expr! {
+        let mut p = Parser(tokens: tokens(text, at)?, at: at, text: text)
+        let e = p.whole()?
+        for n in p.names { self.names.add(n) }
+        return e
+    }
+    /// Is there a value at '{'? '{}' and '{ ' stay as they are written.
+    fn opens(self) -> bool => self.peek() == "\{" && self.peek(1) != "}" && !is_space(self.peek(1)) && self.peek(1) != ""
+
+    /// The value of an attribute, behind the '='.
+    fn parts(mut self) -> List<Part>! {
+        let mut out: List<Part> = []
+        let mut text: List<str> = []
+        let quote = if self.peek() == "\"" || self.peek() == "'" { self.next() } else { "" }
+        let at = self.at()
+        while true {
+            if self.done() { fail "{at}: the attribute is not closed" }
+            let c = self.peek()
+            if quote != "" && c == quote {
+                self.next()
+                break
+            }
+            if quote == "" && (is_space(c) || c == ">" || (c == "/" && self.peek(1) == ">")) { break }
+            if c == "\\" && self.peek(1) == "\{" {
+                self.next()
+                text.push(self.next())
+            } else if self.opens() {
+                if !text.is_empty() { out.push(Part.text(text.join(""))) }
+                text.clear()
+                let at = self.at()
+                self.next()
+                let code = self.braces()?
+                out.push(Part.value(self.expression(code, at)?))
+            } else { text.push(self.next()) }
+        }
+        if !text.is_empty() { out.push(Part.text(text.join(""))) }
+        return out
+    }
+    fn word(mut self) -> str {
+        let mut out: List<str> = []
+        while !self.done() && !is_space(self.peek()) && !"=>/\"'\{".contains(self.peek()) { out.push(self.next()) }
+        return out.join("")
+    }
+
+    /// Reads up to the end tag of 'inside', or to the end of the file.
+    fn nodes(mut self, inside: str) -> List<Node>! {
+        let mut out: List<Node> = []
+        let mut text: List<str> = []
+        // The 'else' of an element belongs to the 'if' before it.
+        let start = self.line
+        while true {
+            if self.done() {
+                if inside != "" { fail "{self.file}:{start}: <{inside}> is not closed" }
+                break
+            }
+            if self.sees("<!--") {
+                self.until("-->", "the comment")?
+                continue
+            }
+            if self.sees("</") {
+                let at = self.at()
+                self.skip(2)
+                let name = self.word()
+                self.until(">", "the end tag")?
+                if name != inside {
+                    if inside == "" { fail "{at}: </{name}> closes nothing" }
+                    fail "{at}: </{name}> does not fit, <{inside}> from line {start} is still open"
+                }
+                break
+            }
+            if self.peek() == "<" && (is_letter(self.peek(1)) || self.peek(1) == "!") {
+                flush(mut text, mut out)
+                self.element(mut out)?
+                continue
+            }
+            if self.peek() == "\\" && self.peek(1) == "\{" {
+                self.next()
+                text.push(self.next())
+                continue
+            }
+            if self.opens() {
+                flush(mut text, mut out)
+                let at = self.at()
+                self.next()
+                let code = self.braces()?
+                out.push(Node.show(self.expression(code, at)?, at))
+                continue
+            }
+            text.push(self.next())
+        }
+        flush(mut text, mut out)
+        return out
+    }
+
+    fn element(mut self, mut out: List<Node>) -> void! {
+        let at = self.at()
+        self.next()
+        if self.peek() == "!" {
+            let rest = self.until(">", "<!")?
+            out.push(Node.text("<{rest}>"))
+            return
+        }
+        let tag = self.word()
+        let mut loop_text = ""
+        let mut loop_at = at
+        let mut check: Expr? = none
+        let mut other = false
+        let mut literal = false
+        let mut slot = ""
+        let mut data: Expr? = none
+        let mut props: List<Prop> = []
+        let is_component = tag.slice(0, 1) != tag.slice(0, 1).to_lower("en")
+        let mut closed = false
+        while true {
+            self.space()
+            if self.done() { fail "{at}: <{tag}> has no '>'" }
+            if self.sees("/>") {
+                self.skip(2)
+                closed = true
+                break
+            }
+            if self.peek() == ">" {
+                self.next()
+                break
+            }
+            if self.sees("\{..") {
+                let here = self.at()
+                self.next()
+                let code = self.braces()?
+                if code.trim() != "..rest" { fail "{here}: only \{..rest} can be written here" }
+                props.push(Prop(name: "..rest", parts: []))
+                continue
+            }
+            let here = self.at()
+            let name = self.word()
+            if name == "" { fail "{here}: '{self.peek()}' was not expected in <{tag}>" }
+            self.space()
+            let has_value = self.peek() == "="
+            let mut parts: List<Part> = []
+            if has_value {
+                self.next()
+                self.space()
+                let directive = name == "if" || name == "else-if" || name == "for"
+                if directive {
+                    let (pos, line) = (self.pos, self.line)
+                    let text = self.directive(here)?
+                    if name == "for" && !text.contains(" in ") {
+                        // The 'for' of a <label>
+                        self.pos = pos
+                        self.line = line
+                        parts = self.parts()?
+                    } else if name == "for" {
+                        loop_text = text
+                        loop_at = here
+                        continue
+                    } else {
+                        check = self.expression(text, here)?
+                        if name == "else-if" { other = true }
+                        continue
+                    }
+                } else { parts = self.parts()? }
+            }
+            if name == "else" && !has_value {
+                other = true
+                continue
+            }
+            if name == "raw" && !has_value && !is_component {
+                literal = true
+                continue
+            }
+            if name == "slot" && has_value {
+                slot = plain(parts) or fail "{here}: the name of a slot cannot change"
+                continue
+            }
+            if name == "json" && tag == "script" && has_value {
+                match parts.pop() {
+                    some(Part.value(e)) => { data = e }
+                    _ => fail "{here}: write the value as json=\"\{value}\""
+                }
+                continue
+            }
+            if !is_component && !parts.is_empty() && plain(parts) == none {
+                let low = name.to_lower("en")
+                if low.starts_with("on") || low == "srcdoc" { fail "{here}: '{name}' runs as code, so it cannot hold a value. Put the value into a data-... attribute and read it in your script" }
+            }
+            if !has_value { parts = [Part.value(Expr.value(json.Value.bool(true)))] }
+            props.push(Prop(name: name, parts: parts))
+        }
+
+        if data != none && !props.any(p => p.name == "type") { props.push(Prop(name: "type", parts: [Part.text("application/json")])) }
+
+        let mut node: List<Node> = []
+        if is_component {
+            let mut slots: List<Slot> = []
+            if !closed { slots = split_slots(self.nodes(tag)?) }
+            node.push(Node.component(tag, props, slots, at))
+        } else if tag == "slot" {
+            let mut name = ""
+            for p in props { if p.name == "name" { name = plain(p.parts) or "" } }
+            let body = if closed { empty() } else { self.nodes(tag)? }
+            node.push(Node.slot(name, body))
+        } else if tag == "script" || tag == "style" {
+            self.code(tag, props, data, closed, at, mut node)?
+        } else if tag == "template" && (loop_text != "" || check != none || other || slot != "") {
+            node = self.nodes(tag)?
+        } else {
+            self.open(tag, props, at, mut node)
+            if literal && !closed {
+                let text = self.until("</{tag}>", "<{tag}>")?
+                node.push(Node.text("{escape(text)}</{tag}>"))
+            } else if closed && !is_void(tag) { node.push(Node.text("</{tag}>")) } else if !is_void(tag) {
+                node.extend(self.nodes(tag)?)
+                node.push(Node.text("</{tag}>"))
+            }
+            node = joined(node)
+        }
+        // 'for' is around 'if', so that a condition can look at the item.
+        if other {
+            while let last = last_is_space(out) && last { out.pop() }
+            let mut cases: List<Case> = []
+            match out.pop() {
+                some(Node.branch(c)) => { cases = c }
+                _ => fail "{at}: 'else' needs an element with 'if' right before it"
+            }
+            cases.push(Case(check: check or yes(), body: node))
+            out.push(Node.branch(cases))
+            if loop_text != "" { fail "{at}: 'for' and 'else' cannot be on the same element, put one of them on a <template> around it" }
+            return
+        }
+        if check != none { node = [Node.branch([Case(check: check or yes(), body: node)])] }
+        if loop_text != "" {
+            let (names, list) = loop_text.split_once(" in ") or fail "{loop_at}: write it as for=\"item in list\""
+            let (one, two) = names.split_once(",") or (names, "")
+            let (first, second) = (one.trim(), two.trim())
+            if !is_plain_name(first) || (second != "" && !is_plain_name(second)) { fail "{loop_at}: '{names}' is not a name. Write it as for=\"item in list\" or for=\"i, item in list\"" }
+            let e = self.expression(list, loop_at)?
+            node = [Node.each(first, second, e, node, loop_at)]
+        }
+        if slot != "" { out.push(Node.slot("={slot}", node)) } else { out.extend(node) }
+    }
+
+    fn directive(mut self, at: str) -> str! {
+        let quote = self.next()
+        if quote == "\{" { return self.braces()? }
+        if quote != "\"" && quote != "'" { fail "{at}: the value needs quotes" }
+        let mut out: List<str> = []
+        while self.peek() != quote {
+            if self.done() { fail "{at}: the attribute is not closed" }
+            out.push(self.next())
+        }
+        self.next()
+        let text = out.join("").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&").trim()
+        // if="{x}" means the same as if="x".
+        return if text.starts_with("\{") && text.ends_with("}") { text.slice(1, text.len() - 1) } else { text }
+    }
+
+    /// The start tag. Fixed attributes become text.
+    fn open(self, tag: str, props: List<Prop>, at: str, mut out: List<Node>) {
+        out.push(Node.text("<{tag}"))
+        for p in props {
+            if p.name == "..rest" {
+                out.push(Node.rest)
+                continue
+            }
+            if is_flag(p.parts) {
+                out.push(Node.text(" {p.name}"))
+                continue
+            }
+            if let text = plain(p.parts) {
+                let link = if LINKS.contains("|{p.name}|") { self.assets.get(text) or text } else { text }
+                out.push(Node.text(" {p.name}=\"{link.replace("\"", "&quot;")}\""))
+            } else { out.push(Node.attr(p.name, p.parts.clone(), at)) }
+        }
+        out.push(Node.text(">"))
+    }
+
+    /// <script> and <style>: what is inside is not touched. Its hash goes into the security header, so nothing else can run.
+    fn code(mut self, tag: str, props: List<Prop>, data: Expr?, closed: bool, at: str, mut out: List<Node>) -> void! {
+        if let e = data {
+            self.open(tag, props, at, mut out)
+            out.push(Node.json(e.clone(), at))
+            if !closed { self.until("</{tag}>", "<{tag}>")? }
+            out.push(Node.text("</{tag}>"))
+            return
+        }
+        self.open(tag, props, at, mut out)
+        if !closed {
+            let text = self.until("</{tag}>", "<{tag}>")?
+            if text != "" {
+                out.push(Node.text(text))
+                out.push(Node.inline(tag, csp_hash(text)))
+            }
+        }
+        out.push(Node.text("</{tag}>"))
+    }
+}
+
+fn empty() -> List<Node> => []
+fn yes() -> Expr => Expr.value(json.Value.bool(true))
+fn is_plain_name(s: str) -> bool => s != "" && is_letter(s.slice(0, 1)) && s.chars().all(c => is_name(c))
+fn last_is_space(nodes: List<Node>) -> bool? {
+    if nodes.is_empty() { return none }
+    return match nodes[nodes.len() - 1] {
+        Node.text(t) => t.is_blank()
+        _ => false
+    }
+}
+fn flush(mut text: List<str>, mut out: List<Node>) {
+    if !text.is_empty() { out.push(Node.text(text.join(""))) }
+    text.clear()
+}
+/// Puts neighbouring texts together.
+fn joined(take nodes: List<Node>) -> List<Node> {
+    let mut out: List<Node> = []
+    let mut text: List<str> = []
+    for n in nodes {
+        match n {
+            Node.text(t) => text.push(t)
+            _ => {
+                flush(mut text, mut out)
+                out.push(n.clone())
+            }
+        }
+    }
+    flush(mut text, mut out)
+    return out
+}
+fn longer(names: List<str>, name: str) -> Expr {
+    let mut out = names.clone()
+    out.push(name)
+    return Expr.path(out)
+}
+/// The text of an attribute without values
+fn plain(parts: List<Part>) -> str? {
+    let mut out: List<str> = []
+    for p in parts {
+        match p {
+            Part.text(t) => out.push(t)
+            _ => return none
+        }
+    }
+    return out.join("")
+}
+/// An attribute without a value, such as 'required'
+fn is_flag(parts: List<Part>) -> bool {
+    if parts.len() != 1 { return false }
+    return match parts[0] {
+        Part.value(Expr.value(json.Value.bool(b))) => b
+        _ => false
+    }
+}
+/// What is inside a component: elements with slot="name" go to that place, the rest to <slot/>.
+fn split_slots(take nodes: List<Node>) -> List<Slot> {
+    let mut rest: List<Node> = []
+    let mut out: List<Slot> = []
+    for n in nodes {
+        match n {
+            Node.slot(name, body) if name.starts_with("=") => {
+                let want = name.slice(1)
+                match out.position(s => s.name == want) {
+                    some(i) => out[i].body.extend(body.clone())
+                    none => out.push(Slot(name: want, body: joined(body.clone())))
+                }
+            }
+            _ => rest.push(n.clone())
+        }
+    }
+    let inside = joined(rest)
+    let blank = inside.all(n => match n {
+        Node.text(t) => t.is_blank()
+        _ => false
+    })
+    if !blank { out.push(Slot(name: "", body: inside)) }
+    return out
+}
+/// The form a Content-Security-Policy wants
+pub fn csp_hash(text: str) -> str {
+    let raw = bytes.from_hex(hash.sha256(text)) or []
+    return "'sha256-{base64.encode_bytes(raw)}'"
+}
+pub fn escape(text: str) -> str => html.escape(text)
+
+/// Reads the text of a template. 'assets' gives static files their name with a hash.
+pub fn read(name: str, text: str, assets: Map<str, str> = [:]) -> Template! {
+    let mut r = Reader(file: name, chars: text.replace("\r\n", "\n").chars(), assets: assets.clone())
+    let nodes = joined(r.nodes("")?)
+    return Template(name: name, nodes: nodes, names: r.names.clone())
+}
+
+// ---------------------------------------------------------------- the language in {}
+
+enum Token {
+    name(text: str)
+    value(value: json.Value)
+    /// A text with {...} in it
+    joined(parts: List<Part>, names: List<str>)
+    sign(text: str)
+    end
+}
+
+fn tokens(text: str, at: str) -> List<Token>! {
+    let cs = text.chars()
+    let mut out: List<Token> = []
+    let mut i = 0
+    while i < cs.len() {
+        let c = cs[i]
+        if is_space(c) {
+            i += 1
+            continue
+        }
+        if is_letter(c) {
+            let start = i
+            while i < cs.len() && is_name(cs[i]) { i += 1 }
+            let word = cs[start..i].join("")
+            out.push(match word {
+                "true" => Token.value(json.Value.bool(true))
+                "false" => Token.value(json.Value.bool(false))
+                "none" => Token.value(json.Value.null)
+                _ => Token.name(word)
+            })
+            continue
+        }
+        if c.is_digits() {
+            let start = i
+            let mut dot = false
+            while i < cs.len() && (cs[i].is_digits() || (!dot && cs[i] == "." && (cs.get(i + 1) or "").is_digits())) {
+                if cs[i] == "." { dot = true }
+                i += 1
+            }
+            let word = cs[start..i].join("")
+            out.push(Token.value(if dot { json.Value.float(word.to_float()?) } else { json.Value.int(word.to_int()?) }))
+            continue
+        }
+        if c == "\"" || c == "'" {
+            let mut word: List<str> = []
+            let mut parts: List<Part> = []
+            let mut names: List<str> = []
+            i += 1
+            while true {
+                let d = cs.get(i) or fail "{at}: a text in \{{text}} is not closed"
+                i += 1
+                if d == c { break }
+                if d == "\{" && (cs.get(i) or "}") != "}" && !is_space(cs[i]) {
+                    let end = cs.skip(i).position(x => x == "}") or fail "{at}: '\{' is not closed in \{{text}}"
+                    let code = cs[i..(i + end)].join("")
+                    let mut p = Parser(tokens: tokens(code, at)?, at: at, text: code)
+                    if !word.is_empty() { parts.push(Part.text(word.join(""))) }
+                    word.clear()
+                    parts.push(Part.value(p.whole()?))
+                    names.extend(p.names)
+                    i += end + 1
+                    continue
+                }
+                if d == "\\" {
+                    let e = cs.get(i) or ""
+                    i += 1
+                    word.push(if e == "n" { "\n" } else { e })
+                } else { word.push(d) }
+            }
+            if parts.is_empty() { out.push(Token.value(json.Value.text(word.join("")))) } else {
+                if !word.is_empty() { parts.push(Part.text(word.join(""))) }
+                out.push(Token.joined(parts, names))
+            }
+            continue
+        }
+        let two = "{c}{cs.get(i + 1) or ""}"
+        if ["==", "!=", "<=", ">=", "&&", "||"].contains(two) {
+            out.push(Token.sign(two))
+            i += 2
+            continue
+        }
+        if "+-*/%<>!().,\{}".contains(c) {
+            out.push(Token.sign(c))
+            i += 1
+            continue
+        }
+        fail "{at}: '{c}' was not understood in \{{text}}"
+    }
+    out.push(Token.end)
+    return out
+}
+
+struct Parser {
+    tokens: List<Token>
+    at: str
+    text: str
+    pos: int = 0
+    names: List<str> = []
+
+    fn wrong(self) -> str {
+        let what = match self.tokens[self.pos] {
+            Token.name(n) => "'{n}'"
+            Token.sign(s) => "'{s}'"
+            Token.value(v) => "the value {json.stringify(v)}"
+            Token.joined(p, n) => "a text"
+            Token.end => "the end"
+        }
+        return "{self.at}: {what} was not expected in \{{self.text}}"
+    }
+    fn is(self, sign: str) -> bool => match self.tokens[self.pos] {
+        Token.sign(s) => s == sign
+        _ => false
+    }
+    fn word(self) -> str => match self.tokens[self.pos] {
+        Token.name(n) => n
+        _ => ""
+    }
+    fn take(mut self, sign: str) -> bool {
+        if !self.is(sign) { return false }
+        self.pos += 1
+        return true
+    }
+    fn need(mut self, sign: str) -> void! {
+        if !self.take(sign) { fail self.wrong() }
+    }
+    fn whole(mut self) -> Expr! {
+        let e = self.any()?
+        match self.tokens[self.pos] {
+            Token.end => {}
+            _ => fail self.wrong()
+        }
+        return e
+    }
+    fn any(mut self) -> Expr! {
+        if self.word() == "if" {
+            self.pos += 1
+            let check = self.any()?
+            self.need("\{")?
+            let yes = self.any()?
+            self.need("}")?
+            let mut no = Expr.value(json.Value.null)
+            if self.word() == "else" {
+                self.pos += 1
+                if self.word() == "if" { no = self.any()? } else {
+                    self.need("\{")?
+                    no = self.any()?
+                    self.need("}")?
+                }
+            }
+            return Expr.choose(check, yes, no)
+        }
+        return self.level(0)?
+    }
+    /// The signs from the weakest to the strongest
+    fn level(mut self, n: int) -> Expr! {
+        let groups = [["or"], ["||"], ["&&"], ["==", "!=", "<", ">", "<=", ">="], ["+", "-"], ["*", "/", "%"]]
+        if n >= groups.len() { return self.one()? }
+        let mut left = self.level(n + 1)?
+        while true {
+            let mut op = ""
+            for s in groups[n] { if self.is(s) || (s == "or" && self.word() == "or") { op = s } }
+            if op == "" { return left }
+            self.pos += 1
+            left = Expr.pair(op, left, self.level(n + 1)?)
+        }
+        return left
+    }
+    fn one(mut self) -> Expr! {
+        if self.take("!") { return Expr.not(self.one()?) }
+        if self.take("-") { return Expr.pair("-", Expr.value(json.Value.int(0)), self.one()?) }
+        let mut e = self.first()?
+        while self.take(".") {
+            let name = match self.tokens[self.pos] {
+                Token.name(n) => n
+                Token.value(json.Value.int(i)) => "{i}"
+                _ => fail self.wrong()
+            }
+            self.pos += 1
+            if self.take("(") { e = Expr.call(e, name, self.arguments()?) } else {
+                e = match e {
+                    Expr.path(names) => longer(names, name)
+                    _ => Expr.call(e.clone(), "get", [Expr.value(json.Value.text(name))])
+                }
+            }
+        }
+        return e
+    }
+    fn first(mut self) -> Expr! {
+        if self.take("(") {
+            let e = self.any()?
+            self.need(")")?
+            return e
+        }
+        let t = self.tokens[self.pos].clone()
+        match t {
+            Token.value(v) => {
+                self.pos += 1
+                return Expr.value(v)
+            }
+            Token.joined(parts, names) => {
+                self.pos += 1
+                self.names.extend(names)
+                return Expr.join(parts.clone())
+            }
+            Token.name(n) => {
+                self.pos += 1
+                if self.take("(") { return Expr.call(none, n, self.arguments()?) }
+                self.names.push(n)
+                return Expr.path([n])
+            }
+            _ => fail self.wrong()
+        }
+    }
+    fn arguments(mut self) -> List<Expr>! {
+        let mut out: List<Expr> = []
+        while !self.take(")") {
+            out.push(self.any()?)
+            if !self.is(")") { self.need(",")? }
+        }
+        return out
+    }
+}

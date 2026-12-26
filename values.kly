@@ -1,0 +1,173 @@
+// What can be done with the values in {}. The names are the same as in Kolay itself.
+fn text(v: json.Value) -> str => match v {
+    json.Value.text(t) => t
+    json.Value.null => ""
+    json.Value.int(n) => "{n}"
+    json.Value.float(x) => "{x}"
+    json.Value.bool(b) => "{b}"
+    _ => json.stringify(v)
+}
+fn kind(v: json.Value) -> str => match v {
+    json.Value.text(t) => "text"
+    json.Value.null => "none"
+    json.Value.int(n) => "a number"
+    json.Value.float(x) => "a number"
+    json.Value.bool(b) => "true or false"
+    json.Value.list(l) => "a list"
+    json.Value.map(m) => "a value with fields"
+}
+fn num(x: float) -> json.Value => json.Value.float(x)
+
+pub fn pair(op: str, a: json.Value, b: json.Value, at: str) -> json.Value! {
+    if op == "==" || op == "!=" {
+        let mut same = a == b
+        if let x = a.to_float() && let y = b.to_float() { same = x == y }
+        return json.Value.bool(same == (op == "=="))
+    }
+    if let x = a.to_text() && let y = b.to_text() {
+        match op {
+            "<" => return json.Value.bool(x < y)
+            ">" => return json.Value.bool(x > y)
+            "<=" => return json.Value.bool(x <= y)
+            ">=" => return json.Value.bool(x >= y)
+            _ => fail "{at}: '{op}' does not work on text. To put texts together write them side by side: \{a}\{b}"
+        }
+    }
+    if let x = a.to_int() && let y = b.to_int() {
+        if (op == "/" || op == "%") && y == 0 { fail "{at}: division by zero" }
+        match op {
+            "+" => return json.Value.int(x + y)
+            "-" => return json.Value.int(x - y)
+            "*" => return json.Value.int(x * y)
+            "/" => return json.Value.int(x / y)
+            "%" => return json.Value.int(x % y)
+            _ => {}
+        }
+    }
+    let x = a.to_float() or fail "{at}: '{op}' does not work on {kind(a)}"
+    let y = b.to_float() or fail "{at}: '{op}' does not work on {kind(b)}"
+    return match op {
+        "+" => num(x + y)
+        "-" => num(x - y)
+        "*" => num(x * y)
+        "/" => num(x / y)
+        "<" => json.Value.bool(x < y)
+        ">" => json.Value.bool(x > y)
+        "<=" => json.Value.bool(x <= y)
+        ">=" => json.Value.bool(x >= y)
+        _ => fail "{at}: '{op}' does not work on these values"
+    }
+}
+
+fn str_arg(args: List<json.Value>, i: int, other: str) -> str => if i < args.len() { text(args[i]) } else { other }
+fn int_arg(args: List<json.Value>, i: int, other: int) -> int => if i < args.len() { args[i].to_int() or other } else { other }
+
+pub fn method(v: json.Value, name: str, args: List<json.Value>, at: str) -> json.Value! {
+    match name {
+        "is_empty" => return json.Value.bool(match v {
+            json.Value.null => true
+            json.Value.text(t) => t.is_empty()
+            json.Value.list(l) => l.is_empty()
+            json.Value.map(m) => m.is_empty()
+            _ => false
+        })
+        "len" => return json.Value.int(match v {
+            json.Value.text(t) => t.len()
+            json.Value.list(l) => l.len()
+            json.Value.map(m) => m.len()
+            _ => 0
+        })
+        "get" => {
+            let key = str_arg(args, 0, "")
+            return match v {
+                json.Value.map(m) => if m.contains(key) { m[key].clone() } else { json.Value.null }
+                json.Value.list(l) => at_index(l, key.to_int() or -1)
+                _ => json.Value.null
+            }
+        }
+        "date" => return json.Value.text(when(v, str_arg(args, 0, "%Y-%m-%d"), str_arg(args, 1, ""), at)?)
+        _ => {}
+    }
+    match v {
+        json.Value.null => return json.Value.null
+        json.Value.text(t) => {
+            let a = str_arg(args, 0, "")
+            match name {
+                "to_upper" => return json.Value.text(t.to_upper(a))
+                "to_lower" => return json.Value.text(t.to_lower(a))
+                "capitalize" => return json.Value.text(t.capitalize())
+                "title" => return json.Value.text(t.title())
+                "trim" => return json.Value.text(t.trim())
+                "slice" => return json.Value.text(t.slice(int_arg(args, 0, 0), int_arg(args, 1, t.len())))
+                "replace" => return json.Value.text(t.replace(a, str_arg(args, 1, "")))
+                "contains" => return json.Value.bool(t.contains(a))
+                "starts_with" => return json.Value.bool(t.starts_with(a))
+                "ends_with" => return json.Value.bool(t.ends_with(a))
+                "words" => return json.value(t.words())
+                "lines" => return json.value(t.lines())
+                "split" => return json.value(t.split(a))
+                "to_int" => return json.value(t.to_int() or fail "{at}: '{t}' is not a number")
+                "to_float" => return json.value(t.to_float() or fail "{at}: '{t}' is not a number")
+                "shorten" => {
+                    // Cuts between words.
+                    let most = int_arg(args, 0, 100)
+                    if t.len() <= most { return v.clone() }
+                    let cut = t.slice(0, most)
+                    let end = cut.last_index_of(" ") or most
+                    return json.Value.text("{cut.slice(0, end)}…")
+                }
+                _ => {}
+            }
+        }
+        json.Value.list(l) => {
+            match name {
+                "join" => return json.Value.text(l.map(x => text(x)).join(str_arg(args, 0, "")))
+                "first" => return at_index(l, 0)
+                "last" => return at_index(l, l.len() - 1)
+                "take" => return json.Value.list(l.take(int_arg(args, 0, 0)))
+                "skip" => return json.Value.list(l.skip(int_arg(args, 0, 0)))
+                "slice" => return json.Value.list(l.slice(int_arg(args, 0, 0), int_arg(args, 1, l.len())))
+                "reversed" => return json.Value.list(l.reversed())
+                "contains" => {
+                    let want = if args.is_empty() { json.Value.null } else { args[0].clone() }
+                    return json.Value.bool(l.any(x => x == want))
+                }
+                _ => {}
+            }
+        }
+        json.Value.map(m) => {
+            match name {
+                "keys" => return json.value(m.keys())
+                "contains" => return json.Value.bool(m.contains(str_arg(args, 0, "")))
+                _ => {}
+            }
+        }
+        json.Value.bool(b) => {}
+        _ => {
+            let x = v.to_float() or 0.0
+            match name {
+                "format" => return json.Value.text(x.format(int_arg(args, 0, 0), str_arg(args, 1, ""), str_arg(args, 2, ".")))
+                "group" => return json.Value.text(x.format(0, str_arg(args, 0, ","), "."))
+                "round" => return num(x.round(int_arg(args, 0, 0)))
+                "abs" => return match v {
+                    json.Value.int(n) => json.Value.int(n.abs())
+                    _ => num(x.abs())
+                }
+                _ => {}
+            }
+        }
+    }
+    fail "{at}: {kind(v)} has no '{name}'. You can add one with app.filter(\"{name}\", ...)"
+}
+fn at_index(l: List<json.Value>, i: int) -> json.Value => if i >= 0 && i < l.len() { l[i].clone() } else { json.Value.null }
+
+/// Text such as "2026-12-26T10:00:00Z", or seconds since 1970, as a date in the wanted form
+fn when(v: json.Value, pattern: str, zone: str, at: str) -> str! {
+    let d = match v {
+        json.Value.null => return ""
+        json.Value.text(t) => date.parse(t) or fail "{at}: '{t}' is not a date"
+        _ => date.from_unix(v.to_float() or fail "{at}: {kind(v)} is not a date")
+    }
+    if zone == "" { return d.format(pattern) }
+    return d.to_zone(zone)?.format(pattern)
+}

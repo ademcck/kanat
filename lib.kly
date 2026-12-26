@@ -1,0 +1,940 @@
+// A web framework for Kolay. Start with: let mut app = web.app("My site")
+import render
+import template
+import markdown
+import forms
+import feeds
+import mcp
+import assets
+import kit
+
+// ---------------------------------------------------------------- requests
+
+/// What a visitor asked for
+pub struct Req {
+    method: str
+    path: str
+    raw: http.Request
+    /// The parts of the address that have a name in the route
+    params: Map<str, str> = [:]
+    /// The language chosen for this visitor
+    lang: str = "en"
+    /// The address of the visitor. It is only known behind a proxy, see 'app.ip_header'.
+    ip: str = ""
+    session: Session
+    /// Values that belong to this request. Templates see them too.
+    shared: Shared<Map<str, json.Value>> = Shared([:])
+
+    /// A part of the address: req.param("id") for the route "/notes/:id".
+    fn param(self, name: str) -> str => self.params.get(name) or ""
+    /// The same as a number. It fails if it is something else, and the visitor gets a 404.
+    fn id(self, name: str = "id") -> int! => self.param(name).to_int() or fail "404: '{self.param(name)}' is not a number"
+    /// A value after '?' in the address.
+    fn query(self, name: str, default: str = "") -> str => self.raw.query(name) or default
+    fn header(self, name: str) -> str => self.raw.header(name) or ""
+    fn body(self) -> str => self.raw.body
+    /// The fields of a form.
+    fn form(self) -> Map<str, str> => self.raw.form()
+    /// The files sent with a form.
+    fn files(self) -> Map<str, http.File> => self.raw.files()
+    fn cookie(self, name: str) -> str? => self.raw.cookies().get(name)
+    /// Checks a form: let form = req.check(["email": "required email", "age": "int min:18"]). Then ask form.is_ok().
+    fn check(self, rules: Map<str, str>) -> forms.Form {
+        let texts = forms.texts()
+        let lang = if texts.contains(self.lang.slice(0, 2)) { self.lang.slice(0, 2) } else { "en" }
+        return forms.check(self.raw.form(), rules, (key, n) => (texts[lang].get(key) or key).replace("\{n}", n))
+    }
+    /// Keeps a value for later hooks, the handler and the templates of this request.
+    fn set<T>(self, name: str, value: T) {
+        let v = json.value(value)
+        self.shared.with(mut m => { m[name] = v })
+    }
+    /// A value kept with 'set'.
+    fn get(self, name: str) -> json.Value => self.shared.with(mut m => if m.contains(name) { m[name].clone() } else { json.Value.null })
+    /// Does the visitor want json rather than a page?
+    fn wants_json(self) -> bool => self.header("accept").contains("application/json") && !self.header("accept").contains("text/html")
+}
+
+/// Small values that are remembered for a visitor. They are in an encrypted cookie, so the server keeps nothing.
+pub struct Session {
+    values: Shared<Map<str, json.Value>> = Shared([:])
+    changed: Shared<bool> = Shared(false)
+
+    fn set<T>(self, name: str, value: T) {
+        let v = json.value(value)
+        self.values.with(mut m => { m[name] = v })
+        self.changed.set(true)
+    }
+    fn get(self, name: str) -> json.Value => self.values.with(mut m => if m.contains(name) { m[name].clone() } else { json.Value.null })
+    fn text(self, name: str) -> str => self.get(name).to_text() or ""
+    fn remove(self, name: str) {
+        if self.values.with(mut m => m.contains(name)) {
+            self.values.with(mut m => { m.remove(name) })
+            self.changed.set(true)
+        }
+    }
+    /// Forgets everything.
+    fn clear(self) {
+        self.values.set([:])
+        self.changed.set(true)
+    }
+    /// A message for the next page that is shown: req.session.flash("Saved")
+    fn flash(self, message: str, kind: str = "success") => self.set("_flash", ["text": message, "kind": kind])
+}
+
+// ---------------------------------------------------------------- answers
+
+/// What a handler gives back. Make it with web.page, web.text, web.data, web.redirect and the others.
+pub struct Res {
+    status: int = 200
+    body: str = ""
+    data: List<byte> = []
+    headers: Map<str, str> = [:]
+    /// The template to show, and its values
+    template: str = ""
+    values: Map<str, json.Value> = [:]
+    /// The text for readers that want Markdown. Without it, it is made from the page.
+    source: str = ""
+    keep: int = 0
+    cookies: List<(str, str, int)> = []
+
+    /// Gives the template a value: web.page("home").with("notes", notes)
+    fn with<T>(self, name: str, value: T) -> Res {
+        let mut out = self.clone()
+        out.values[name] = json.value(value)
+        return out
+    }
+    fn with_status(self, status: int) -> Res {
+        let mut out = self.clone()
+        out.status = status
+        return out
+    }
+    fn with_header(self, name: str, value: str) -> Res {
+        let mut out = self.clone()
+        out.headers[name] = value
+        return out
+    }
+    /// Stores a cookie. Without 'days' it lasts until the browser is closed. For small things about a visitor 'req.session' is safer.
+    fn with_cookie(self, name: str, value: str, days: int = 0) -> Res {
+        let mut out = self.clone()
+        out.cookies.push((name, value, days))
+        return out
+    }
+    /// The Markdown for readers that ask for it.
+    fn with_markdown(self, text: str) -> Res {
+        let mut out = self.clone()
+        out.source = text
+        return out
+    }
+    /// Keeps the finished page in memory and gives it to everybody for so many seconds. Only for pages that are the same for all.
+    fn cached(self, seconds: int) -> Res {
+        let mut out = self.clone()
+        out.keep = seconds
+        return out
+    }
+}
+/// Shows the file templates/<name>.html.
+pub fn page(name: str, status: int = 200) -> Res => Res(template: name, status: status)
+/// Html that is already finished. Texts from people have to go through html.escape first, templates do that on their own.
+pub fn markup(body: str, status: int = 200) -> Res => Res(body: body, status: status, headers: ["Content-Type": "text/html; charset=utf-8"])
+/// Plain text.
+pub fn text(body: str, status: int = 200) -> Res => Res(body: body, status: status, headers: ["Content-Type": "text/plain; charset=utf-8"])
+/// Any value as json: web.data(notes)
+pub fn data<T>(value: T, status: int = 200) -> Res => Res(body: json.stringify(value), status: status, headers: ["Content-Type": "application/json"])
+/// Sends the browser to another address.
+pub fn redirect(to: str) -> Res => Res(status: 303, headers: ["Location": to])
+/// Tells browsers and search engines that the page has moved for good.
+pub fn moved(to: str) -> Res => Res(status: 308, headers: ["Location": to])
+/// Bytes, such as a picture. With 'name' the browser saves them as a file.
+pub fn file(content: List<byte>, kind: str, name: str = "") -> Res {
+    let mut headers = ["Content-Type": kind]
+    if name != "" { headers["Content-Disposition"] = "attachment; filename*=UTF-8''{url.encode(name)}" }
+    return Res(data: content.clone(), headers: headers)
+}
+/// An answer without content.
+pub fn nothing() -> Res => Res(status: 204)
+/// An error page with this number: web.error(403)
+pub fn error(status: int, message: str = "") -> Res => Res(status: status, template: "error", values: ["message": json.value(message)])
+pub fn not_found() -> Res => error(404)
+/// Is it an address on this site? Ask this before sending somebody to an address that came from outside, such as ?next=
+pub fn is_local(link: str) -> bool => link.starts_with("/") && !link.starts_with("//") && !link.contains("\\") && link.chars().all(c => c.code() >= 32)
+
+/// A page that search engines and AI models should know about
+pub struct Entry {
+    path: str
+    title: str
+    about: str = ""
+    section: str = ""
+    /// 2026-12-26. Entries with a date are also in the feed.
+    date: str = ""
+}
+
+/// What an AI model asks one of the site's tools
+pub struct Call {
+    req: Req
+    values: json.Value
+    fn text(self, name: str, default: str = "") -> str => self.values.get(name).to_text() or default
+    fn int(self, name: str, default: int = 0) -> int => self.values.get(name).to_int() or default
+    fn bool(self, name: str) -> bool => self.values.get(name).to_bool() or false
+}
+
+// ---------------------------------------------------------------- the app
+
+struct Route { method: str, path: str, parts: List<str>, run: fn(Req) -> Res! }
+struct Hook { path: str, run: fn(Req) -> Res?! }
+struct Limit { path: str, count: int, seconds: int }
+struct Job { seconds: float, run: fn() -> void! }
+struct Tool { info: mcp.Tool, run: fn(Call) -> str! }
+
+pub struct App {
+    name: str
+    /// One sentence about the site
+    about: str = ""
+    /// The address people use, such as "https://example.com". It is needed for sitemaps, feeds and shared links.
+    url: str = ""
+    /// While you work on the site: files are read again for every request, and errors are shown in the browser.
+    dev: bool = false
+    /// At least 32 characters that nobody else knows. It protects the sessions.
+    secret: str = ""
+    /// Folders with the templates, the static files and the translations
+    templates: str = "templates"
+    static: str = "static"
+    texts: str = "texts"
+    /// The languages of the site, the first one is used when nothing fits
+    languages: List<str> = ["en"]
+    /// How long a session lasts after the last visit
+    session_days: int = 30
+    /// Behind a proxy: the header that holds the visitor's address, such as "x-forwarded-for". Never set it without one, because visitors could then write what they want.
+    ip_header: str = ""
+    /// What AI models and search engines may do, for robots.txt
+    signals: str = "search=yes, ai-input=yes"
+    /// Writes a line for every request
+    log: bool = true
+    /// Loads a page while the mouse is over its link, so that it opens at once
+    preload: bool = true
+    routes: List<Route> = []
+    hooks: List<Hook> = []
+    afters: List<fn(Req, Res) -> Res> = []
+    limits: List<Limit> = []
+    jobs: List<Job> = []
+    tools: List<Tool> = []
+    listed: List<Entry> = []
+    lists: List<fn() -> List<Entry>!> = []
+    filters: Map<str, fn(json.Value, List<json.Value>) -> json.Value!> = [:]
+    policy: Map<str, str>
+    cors: List<(str, List<str>)> = []
+    globals: Map<str, json.Value> = [:]
+    /// A finished page may be shown inside other sites
+    frames: bool = false
+
+    /// Binds a function to an address: app.get("/notes/:id", req => web.page("note")). ':id' stands for one part, '*rest' for everything after it.
+    fn get(mut self, path: str, take run: fn(Req) -> Res!) => self.route("GET", path, run)
+    fn post(mut self, path: str, take run: fn(Req) -> Res!) => self.route("POST", path, run)
+    fn put(mut self, path: str, take run: fn(Req) -> Res!) => self.route("PUT", path, run)
+    fn patch(mut self, path: str, take run: fn(Req) -> Res!) => self.route("PATCH", path, run)
+    fn delete(mut self, path: str, take run: fn(Req) -> Res!) => self.route("DELETE", path, run)
+    /// The same for any method.
+    fn route(mut self, method: str, path: str, take run: fn(Req) -> Res!) {
+        if !path.starts_with("/") { stop("web: the address '{path}' has to start with /") }
+        if self.routes.any(r => r.method == method && r.path == path) { stop("web: {method} {path} is there twice") }
+        self.routes.push(Route(method: method, path: path, parts: parts(path), run: run))
+    }
+    /// Runs before the handlers of addresses that start with 'path'. If it gives an answer, the handler is not called: app.before(req => none)
+    fn before(mut self, take run: fn(Req) -> Res?!, path: str = "/") => self.hooks.push(Hook(path: path, run: run))
+    /// Runs after the handlers and can change the answer.
+    fn after(mut self, take run: fn(Req, Res) -> Res) => self.afters.push(run)
+    /// Allows a visitor only so many requests in this time. It needs 'ip_header'.
+    fn limit(mut self, path: str, count: int, seconds: int = 60) => self.limits.push(Limit(path: path, count: count, seconds: seconds))
+    /// Does something again and again while the server runs: app.every(3600.0, () => clean(db))
+    fn every(mut self, seconds: float, take run: fn() -> void!) => self.jobs.push(Job(seconds: seconds, run: run))
+    /// Adds a function for templates: app.filter("money", (x, args) => ...) is used as \{price.money()}
+    fn filter(mut self, name: str, take run: fn(json.Value, List<json.Value>) -> json.Value!) { self.filters[name] = run }
+    /// A value that every template can see
+    fn global<T>(mut self, name: str, value: T) { self.globals[name] = json.value(value) }
+    /// Names a page for the sitemap, llms.txt and the feed.
+    fn list(mut self, path: str, title: str, about: str = "", section: str = "", date: str = "") => self.listed.push(Entry(path: path, title: title, about: about, section: section, date: date))
+    /// The same for pages that change, such as those in a database.
+    fn list_all(mut self, take run: fn() -> List<Entry>!) => self.lists.push(run)
+    /// Lets pages use something from another site: app.allow("img-src", "https://pictures.example.com")
+    fn allow(mut self, what: str, from: str) {
+        let now = self.policy.get(what) or "'self'"
+        self.policy[what] = if now == "'none'" { from } else { "{now} {from}" }
+    }
+    /// Lets the pages of other sites use the addresses under 'path': app.share("/api", ["https://other.example"]). "*" means everybody, then cookies are not used.
+    fn share(mut self, path: str, sites: List<str>) => self.cors.push((path, sites.clone()))
+    /// Gives AI models something they can do on this site. 'values' names what it needs: ["word": "What to look for", "most:int?": "How many"]. A '?' means that it may be missing.
+    /// The tools are at /mcp, together with one for reading the pages of the site. 'changes' tells the model that this does more than looking.
+    fn tool(mut self, name: str, about: str, values: Map<str, str>, take run: fn(Call) -> str!, changes: bool = false) => self.tools.push(Tool(info: mcp.tool(name, about, values, changes), run: run))
+
+    /// Makes a page of every Markdown file in a folder, with 'template'. The files are sorted by name, a number in front such as 01- is not part of the address.
+    /// The template gets 'doc' (title, about, html, toc), 'nav', 'previous' and 'next'. 'code' can colour code, 'trusted' allows html in the files.
+    fn folder(mut self, path: str, dir: str, template: str = "docs", take code: fn(str, str) -> str? = (text, lang) => none, trusted: bool = false) -> void! {
+        let base = path.trim_end("/")
+        let docs = read_folder(base, dir, code.clone(), trusted)?
+        for d in docs { self.list(d.path, d.title, d.about, section: self.name, date: d.date) }
+        let dev = self.dev
+        let make: fn(Req) -> Res! = req => {
+            if dev { return show_doc(read_folder(base, dir, code.clone(), trusted)?, req.path, template) }
+            return show_doc(docs, req.path, template)
+        }
+        self.get(if base == "" { "/" } else { base }, make.clone())
+        self.get("{base}/:page", make)
+    }
+
+    /// Opens the port and answers until the program is stopped.
+    fn serve(take self, port: int = 8080, host: str = "127.0.0.1", certificate: str = "") -> void! {
+        let site = self.ready()?
+        for j in site.app.jobs {
+            let (seconds, run) = (j.seconds, j.run.clone())
+            spawn repeat(seconds, run)
+        }
+        let scheme = if certificate == "" { "http" } else { "https" }
+        print("{site.app.name}: {scheme}://{if host == "0.0.0.0" { "localhost" } else { host }}:{port}")
+        http.serve(port, req => site.answer(req), host: host, certificate: certificate)?
+    }
+    /// Reads all files and gives the finished site. Tests use it without a port: site.ask("GET", "/")
+    fn ready(take self) -> Site! {
+        let mut app = self
+        if app.secret != "" && app.secret.len() < 32 { fail "web: 'secret' is too short, it needs at least 32 characters. crypto.token() makes a good one" }
+        if !app.limits.is_empty() && app.ip_header == "" && !app.dev { fail "web: app.limit needs to know who asks. Set app.ip_header to the header that your proxy fills, such as \"x-forwarded-for\"" }
+        app.url = app.url.trim_end("/")
+        let fixed = app.secret != ""
+        let key = session_key(if fixed { app.secret } else { crypto.token() })
+        let files = assets.load(app.static)?
+        let mut views = render.Views(filters: app.filters.clone(), assets: files.names(), texts: read_texts(app.texts)?)
+        for name, text in kit.templates() { views.kit[name] = template.read("web/{name}.html", text, views.assets)? }
+        read_templates(app.templates, mut views)?
+        app.routes.sort_by(r => weight(r.parts))
+        return Site(app: app, views: views, files: files, key: key, fixed: fixed, started: crypto.token(6))
+    }
+}
+
+/// Starts a site: let mut app = web.app("My site")
+pub fn app(name: str, dev: bool = false) -> App => App(name: name, dev: dev, policy: [
+    "default-src": "'self'", "script-src": "'self'", "style-src": "'self'", "style-src-attr": "'unsafe-inline'", "img-src": "'self' data:",
+    "object-src": "'none'", "base-uri": "'self'", "form-action": "'self'"
+])
+
+fn repeat(seconds: float, take run: fn() -> void!) {
+    while true {
+        time.sleep(seconds)
+        match run() {
+            ok(_) => {}
+            err(e) => log.error("web: a job failed: {e}")
+        }
+    }
+}
+fn session_key(secret: str) -> str => base64.encode_bytes(bytes.from_hex(hash.hmac(secret, "kolay web session 1")) or [], url: true).trim_end("=")
+fn parts(path: str) -> List<str> => path.strip("/").split("/")
+/// Fixed parts are tried before ':name', and '*rest' comes last.
+fn weight(parts: List<str>) -> str => parts.map(p => if p.starts_with("*") { "2" } else if p.starts_with(":") { "1" } else { "0" }).join("")
+fn under(path: str, base: str) -> bool {
+    let b = base.trim_end("/")
+    return path == b || path.starts_with("{b}/")
+}
+fn fits(r: Route, have: List<str>) -> Map<str, str>? {
+    let mut out: Map<str, str> = [:]
+    for i, want in r.parts {
+        if want.starts_with("*") {
+            out[want.slice(1)] = have.skip(i).join("/")
+            return out
+        }
+        if i >= have.len() { return none }
+        if want.starts_with(":") {
+            if have[i] == "" { return none }
+            out[want.slice(1)] = have[i]
+        } else if want != have[i] { return none }
+    }
+    if have.len() != r.parts.len() { return none }
+    return out
+}
+
+fn read_templates(dir: str, mut views: render.Views) -> void! {
+    if !fs.is_dir(dir) { return }
+    for f in fs.walk(dir)? {
+        if !f.ends_with(".html") { continue }
+        let name = path.relative(f, dir).replace("\\", "/").remove_suffix(".html")
+        // Folders only sort the files: templates/parts/card.html is <Card>, and web.page("parts/card") works too.
+        let t = template.read("{name}.html", fs.read(f)?, views.assets)?
+        let short = path.name(name)
+        if short != name && !views.own.contains(short) { views.own[short] = t.clone() }
+        views.own[name] = t
+    }
+}
+fn read_texts(dir: str) -> Map<str, Map<str, str>>! {
+    let mut out = forms.texts()
+    if !fs.is_dir(dir) { return out }
+    for f in fs.glob("{dir}/*.json")? {
+        let lang = path.stem(f)
+        let more: Map<str, str> = json.parse(fs.read(f)?) or fail "{f}: this has to be json with one text for each key"
+        if !out.contains(lang) { out[lang] = [:] }
+        for k, v in more { out[lang][k] = v }
+    }
+    return out
+}
+
+// ---------------------------------------------------------------- folders with Markdown
+
+struct Doc { path: str, title: str, about: str, date: str, html: str, source: str, toc: List<markdown.Heading> }
+struct Link { path: str, title: str, active: bool = false }
+
+fn read_folder(base: str, dir: str, take code: fn(str, str) -> str?, trusted: bool) -> List<Doc>! {
+    let mut out: List<Doc> = []
+    for f in fs.glob("{dir}/*.md")?.sorted_by(f => if path.stem(f) == "index" { "" } else { f }) {
+        let name = re.replace(r"^\d+[-_.]", path.stem(f), "")
+        let d = markdown.read(fs.read(f)?, code.clone(), trusted)
+        let address = if name == "index" { if base == "" { "/" } else { base } } else { "{base}/{name}" }
+        out.push(Doc(path: address, title: if d.title == "" { name.capitalize() } else { d.title }, about: d.meta.get("about") or d.meta.get("description") or "", date: d.meta.get("date") or "", html: d.html, source: d.source, toc: d.toc.clone()))
+    }
+    if out.is_empty() { fail "web: there are no .md files in '{dir}'" }
+    return out
+}
+fn show_doc(docs: List<Doc>, path: str, template: str) -> Res {
+    let i = docs.position(d => d.path == path) or return not_found()
+    let nav = docs.map(d => Link(path: d.path, title: d.title, active: d.path == path))
+    let before: Link? = if i > 0 { Link(path: docs[i - 1].path, title: docs[i - 1].title) } else { none }
+    let after: Link? = if i + 1 < docs.len() { Link(path: docs[i + 1].path, title: docs[i + 1].title) } else { none }
+    return page(template).with("doc", docs[i]).with("nav", nav).with("previous", before).with("next", after).with_markdown(docs[i].source)
+}
+
+// ---------------------------------------------------------------- the finished site
+
+struct Kept { until: float, res: http.Response }
+
+/// A site that is ready to answer
+pub struct Site {
+    app: App
+    views: render.Views
+    files: assets.Files
+    key: str
+    fixed: bool
+    started: str
+    kept: Shared<Map<str, Kept>> = Shared([:])
+    seen: Shared<Map<str, (int, float)>> = Shared([:])
+
+    /// Asks the site without a network, for tests: site.ask("GET", "/").status
+    fn ask(self, method: str, address: str, form: Map<str, str> = [:], body: str = "", headers: Map<str, str> = [:]) -> http.Response {
+        let (path, query) = address.split_once("?") or (address, "")
+        let mut params: Map<str, str> = [:]
+        for p in query.split("&") {
+            let (k, v) = p.split_once("=") or (p, "")
+            if k != "" { params[url.decode(k) or k] = url.decode(v) or v }
+        }
+        let mut all: Map<str, str> = ["host": "localhost", "accept": "text/html"]
+        for k, v in headers { all[k.to_lower("en")] = v }
+        let mut content = body
+        if !form.is_empty() {
+            content = url.query(form)
+            all["content-type"] = "application/x-www-form-urlencoded"
+        }
+        return self.answer(http.Request(method: method, path: path, params: params, headers: all, body: content, data: []))
+    }
+
+    /// Answers a request. 'serve' does this for everything that comes in.
+    fn answer(self, raw: http.Request) -> http.Response {
+        let start = time.clock()
+        let (res, note) = self.whole(raw)
+        if self.app.log && !raw.path.starts_with("/_web/") {
+            let line = "{raw.method} {raw.path} {res.status} {((time.clock() - start) * 1000.0).format(1)} ms{note}"
+            if res.status >= 500 { log.error(line) } else { log.info(line) }
+        }
+        return res
+    }
+
+    fn whole(self, raw: http.Request) -> (http.Response, str) {
+        if raw.method == "GET" { if let r = self.static(raw) { return (self.guarded(r, raw), "") } }
+        let path = raw.path
+        // "/notes/" is "/notes".
+        if raw.method == "GET" && path.len() > 1 && path.ends_with("/") && self.route_for("GET", path) != none {
+            let short = "/{encoded(path.strip("/"))}"
+            return (http.Response(status: 308, headers: ["Location": if raw.params.is_empty() { short } else { "{short}?{url.query(raw.params)}" }]), "")
+        }
+        // "/notes.md" is "/notes" as Markdown, unless there is a page with this very name.
+        if raw.method == "GET" && path.ends_with(".md") && !self.app.routes.any(r => r.path == path) {
+            let short = if path == "/index.md" { "/" } else { path.remove_suffix(".md") }
+            if self.route_for("GET", short) != none {
+                let (res, note) = self.visit(raw, short, "md")
+                if res.status != 404 { return (res, note) }
+            }
+        }
+        return self.visit(raw, path, if prefers_markdown(raw.header("accept") or "") { "md" } else { "html" })
+    }
+
+    fn visit(self, raw: http.Request, path: str, want: str) -> (http.Response, str) {
+        let req = Req(method: raw.method, path: path, raw: raw.clone(), lang: self.language(raw), ip: self.visitor(raw), session: self.open_session(raw))
+        match self.respond(req, want) {
+            ok(r) => return (self.guarded(self.shared(r, raw), raw), "")
+            err(e) => {
+                // fail "404: ..." in a handler chooses the number.
+                let found = re.find(r"^(4\d\d): ?([\s\S]*)$", "{e}")
+                let status = if let f = found { f.groups[0].to_int() or 500 } else { 500 }
+                let told = if let f = found { f.groups[1] } else if self.app.dev { "{e}" } else { "" }
+                let note = if status == 500 { ": {e}" } else { "" }
+                match self.finish(req, error(status, told), want) {
+                    ok(r) => return (self.guarded(r, raw), note)
+                    err(other) => {
+                        log.error("web: the error page failed too: {other}")
+                        return (self.guarded(http.Response(body: "error {status}", status: status), raw), note)
+                    }
+                }
+            }
+        }
+    }
+
+    fn respond(self, req: Req, want: str) -> http.Response! {
+        for (base, sites) in self.app.cors {
+            if req.method == "OPTIONS" && under(req.path, base) && req.raw.header("origin") != none {
+                return http.Response(status: 204, headers: ["Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE", "Access-Control-Allow-Headers": req.raw.header("access-control-request-headers") or "content-type", "Access-Control-Max-Age": "86400"])
+            }
+        }
+        if self.is_foreign(req.raw) { return self.finish(req, error(403, "This request came from another site."), want)? }
+        for l in self.app.limits {
+            if self.app.ip_header != "" && under(req.path, l.path) && self.too_many("{l.path} {req.ip}", l) { return self.finish(req, error(429).with_header("Retry-After", "{l.seconds}"), want)? }
+        }
+        let found = self.route_for(if req.method == "HEAD" { "GET" } else { req.method }, req.path)
+        for h in self.app.hooks {
+            if h.path == "/" || under(req.path, h.path) {
+                let run = h.run
+                if let r = run(req)? {
+                    let changed = self.after(req, r)
+                    return self.finish(req, changed, want)?
+                }
+            }
+        }
+        let (at, params) = found or return self.no_route(req, want)?
+        let key = "{want} {req.lang} {req.path} {url.query(req.raw.params)}"
+        let open = req.method == "GET" && !self.app.dev
+        if open { if let r = self.remembered(key) { return r } }
+        let q = Req(method: req.method, path: req.path, raw: req.raw.clone(), params: params, lang: req.lang, ip: req.ip, session: req.session, shared: req.shared)
+        let run = self.app.routes[at].run
+        let res = self.after(q, run(q)?)
+        let out = self.finish(q, res, want)?
+        if open && res.keep > 0 && out.status == 200 && !out.headers.contains("Set-Cookie") { self.remember(key, out, res.keep) }
+        return out
+    }
+
+    fn after(self, req: Req, res: Res) -> Res {
+        let mut out = res.clone()
+        for f in self.app.afters { out = f(req, out) }
+        return out
+    }
+
+    /// The place of the route, and the named parts of the address
+    fn route_for(self, method: str, path: str) -> (int, Map<str, str>)? {
+        let have = parts(path)
+        for i, r in self.app.routes {
+            if r.method == method || r.method == "ANY" { if let found = fits(r, have) { return (i, found) } }
+        }
+        return none
+    }
+
+    /// The addresses that are there without anyone writing them, and what to say if there is nothing.
+    fn no_route(self, req: Req, want: str) -> http.Response! {
+        if req.method == "GET" {
+            match req.path {
+                "/robots.txt" => return plain_text(feeds.robots(self.app.url, self.app.signals))
+                "/sitemap.xml" => return http.Response(body: feeds.sitemap(self.app.url, self.entries()?), headers: ["Content-Type": "application/xml"])
+                "/feed.xml" => return http.Response(body: feeds.atom(self.app.name, self.app.about, self.app.url, self.entries()?), headers: ["Content-Type": "application/atom+xml; charset=utf-8"])
+                "/llms.txt" => return plain_text(feeds.llms(self.app.name, self.app.about, self.app.url, self.entries()?, !self.app.tools.is_empty()))
+                "/llms-full.txt" => return plain_text(self.everything()?)
+                "/_web/health" => return plain_text("ok")
+                "/_web/live" if self.app.dev => return plain_text("{self.started} {newest([self.app.templates, self.app.static, self.app.texts])}")
+                _ => {}
+            }
+        }
+        if req.path == "/mcp" && self.has_tools()? {
+            if req.method != "POST" { return http.Response(status: 405, headers: ["Allow": "POST"]) }
+            let mut infos = self.app.tools.map(t => t.info.clone())
+            infos.push(mcp.tool("read_page", "Gives a page of this site as Markdown. The path is such as /about", ["path": "The path of the page"], false))
+            infos.push(mcp.tool("find_pages", "Looks for words in the pages of this site and gives the best ones", ["words": "What to look for"], false))
+            let r = mcp.answer(self.app.name, self.app.about, infos, req.body(), n => req.header(n), (name, values) => self.use_tool(req, name, values)?)
+            return http.Response(body: r.body, status: r.status, headers: ["Content-Type": "application/json"])
+        }
+        let have = parts(req.path)
+        let allowed = self.app.routes.filter(r => fits(r, have) != none).map(r => r.method).unique()
+        if !allowed.is_empty() { return self.finish(req, error(405).with_header("Allow", allowed.join(", ")), want)? }
+        return self.finish(req, not_found(), want)?
+    }
+
+    fn entries(self) -> List<feeds.Item>! {
+        let mut all = self.app.listed.clone()
+        for f in self.app.lists { all.extend(f()?) }
+        return all.map(e => feeds.Item(path: e.path, title: e.title, about: e.about, section: e.section, date: e.date))
+    }
+    fn has_tools(self) -> bool! => !self.app.tools.is_empty() || !self.entries()?.is_empty()
+    fn use_tool(self, req: Req, name: str, values: json.Value) -> str! {
+        if let i = self.app.tools.position(t => t.info.name == name) {
+            let run = self.app.tools[i].run
+            return run(Call(req: req.clone(), values: values.clone()))?
+        }
+        if name == "read_page" { return self.as_markdown(values.get("path").to_text() or "/")? }
+        let words = (values.get("words").to_text() or "").to_lower("en").words().take(10)
+        let mut found: List<(int, str)> = []
+        for e in self.entries()? {
+            let text = (self.as_markdown(e.path) or "").to_lower("en")
+            let title = "{e.title} {e.about}".to_lower("en")
+            let points = words.map(w => math.min(text.count_of(w), 10) + if title.contains(w) { 20 } else { 0 }).sum()
+            if points > 0 { found.push((points, "- [{e.title}]({self.app.url}{e.path}){if e.about == "" { "" } else { ": {e.about}" }}")) }
+        }
+        if found.is_empty() { return "nothing was found" }
+        return found.sorted_by(f => f.0, down: true).take(10).map(f => f.1).join("\n")
+    }
+    /// A page the way a visitor without a session sees it
+    fn as_markdown(self, path: str) -> str! {
+        if !path.starts_with("/") || path.starts_with("/mcp") { fail "the path has to start with /" }
+        let r = self.answer(http.Request(method: "GET", path: path.remove_suffix(".md"), params: [:], headers: ["host": "localhost", "accept": "text/markdown"], body: "", data: []))
+        if r.status != 200 { fail "there is no page {path}" }
+        return r.body
+    }
+    fn everything(self) -> str! {
+        if let r = self.remembered("llms-full") { return r.body }
+        let mut out: List<str> = []
+        for e in self.entries()? { out.push(self.as_markdown(e.path) or "") }
+        let text = out.join("\n\n---\n\n")
+        self.remember("llms-full", http.Response(body: text), 300)
+        return text
+    }
+
+    /// Turns the answer of a handler into what is sent.
+    fn finish(self, req: Req, res: Res, want: str) -> http.Response! {
+        let mut headers = res.headers.clone()
+        let mut body = res.body
+        if res.template == "error" && (req.wants_json() || (req.path.starts_with("/api/") && !req.header("accept").contains("text/html"))) {
+            headers["Content-Type"] = "application/problem+json"
+            body = json.stringify(Problem(title: http_name(res.status), status: res.status, detail: (res.values["message"].to_text() or "")))
+        } else if res.template != "" {
+            let shown = self.show(req, res)?
+            body = shown.html
+            headers["Content-Type"] = "text/html; charset=utf-8"
+            headers["Content-Security-Policy"] = self.csp(shown.scripts, shown.styles)
+            if req.method == "GET" && res.status == 200 {
+                headers["Link"] = "<{encoded(feeds.markdown_path(req.path))}>; rel=\"alternate\"; type=\"text/markdown\""
+                if self.app.preload { headers["Speculation-Rules"] = "\"/_web/rules.json\"" }
+            }
+        }
+        let kind = headers.get("Content-Type") or ""
+        if kind.starts_with("text/html") {
+            headers["Vary"] = "Accept"
+            if want == "md" {
+                body = if res.source != "" { "{res.source}\n" } else { markdown.from_html(body, self.app.url) }
+                headers["Content-Type"] = "text/markdown; charset=utf-8"
+                headers.remove("Content-Security-Policy")
+                headers.remove("Speculation-Rules")
+                if self.app.url != "" { headers["Link"] = "<{self.app.url}{encoded(req.path)}>; rel=\"canonical\"" } else { headers.remove("Link") }
+            } else {
+                if !headers.contains("Content-Security-Policy") { headers["Content-Security-Policy"] = self.csp([], []) }
+                if self.app.dev && body.contains("</body>") { body = body.replace("</body>", "<script src=\"/_web/dev.js\"></script></body>") }
+            }
+        }
+        let mut cookies = res.cookies.map(c => cookie(c.0, c.1, if c.2 == 0 { none } else { c.2 * 86400 }, !self.app.dev))
+        if let line = self.close_session(req.session) { cookies.push(line) }
+        if !cookies.is_empty() { headers["Set-Cookie"] = cookies.join("\n") }
+        if !headers.contains("Cache-Control") {
+            headers["Cache-Control"] = if res.keep > 0 && cookies.is_empty() { "public, max-age=0, s-maxage={res.keep}" } else { "private, no-cache" }
+        }
+        return http.Response(body: body, status: res.status, headers: headers, data: res.data.clone())
+    }
+
+    fn show(self, req: Req, res: Res) -> render.Shown! {
+        let mut globals = self.app.globals.clone()
+        globals["site"] = json.value(["name": self.app.name, "about": self.app.about, "url": self.app.url])
+        globals["path"] = json.value(req.path)
+        globals["lang"] = json.value(req.lang)
+        globals["languages"] = json.value(self.app.languages)
+        globals["flash"] = req.session.get("_flash")
+        req.session.remove("_flash")
+        for k, v in req.shared.get() { globals[k] = v.clone() }
+        let mut values = res.values.clone()
+        if res.template == "error" {
+            let known = [403, 404, 429, 500].contains(res.status)
+            let say = render.translate(self.views, req.lang, if known { "error.{res.status}" } else { "error.title" }, json.Value.null)
+            values["status"] = json.value(res.status)
+            values["title"] = json.value(say)
+            if (values["message"].to_text() or "") == "" { values["message"] = json.value("") }
+        }
+        if self.app.dev {
+            // The files may have changed since the last request.
+            let files = assets.load(self.app.static)?
+            let mut views = render.Views(kit: self.views.kit.clone(), filters: self.app.filters.clone(), assets: files.names(), texts: read_texts(self.app.texts)?)
+            read_templates(self.app.templates, mut views)?
+            return render.show(views, res.template, values, globals, req.lang)?
+        }
+        return render.show(self.views, res.template, values, globals, req.lang)?
+    }
+
+    // ---------------------------------------------------------------- safety
+
+    fn csp(self, scripts: List<str>, styles: List<str>) -> str {
+        let mut out: List<str> = []
+        for k, v in self.app.policy {
+            let more = match k {
+                "script-src" => scripts.map(h => " {h}").join("")
+                "style-src" => styles.map(h => " {h}").join("")
+                _ => ""
+            }
+            out.push("{k} {v}{more}")
+        }
+        if !self.app.frames && !self.app.policy.contains("frame-ancestors") { out.push("frame-ancestors 'none'") }
+        return out.join("; ")
+    }
+
+    /// Did the browser send this from the page of another site? Browsers tell it themselves, so forms need no secret field.
+    fn is_foreign(self, raw: http.Request) -> bool {
+        if ["GET", "HEAD", "OPTIONS"].contains(raw.method) { return false }
+        let origin = raw.header("origin") or ""
+        for (base, sites) in self.app.cors { if under(raw.path, base) { return origin != "" && !sites.contains("*") && !sites.contains(origin) && !self.is_own(origin, raw) } }
+        if let from = raw.header("sec-fetch-site") { return from != "same-origin" && from != "none" }
+        // Programs that are not browsers send neither of the two, they cannot be tricked into it.
+        return origin != "" && !self.is_own(origin, raw)
+    }
+    fn is_own(self, origin: str, raw: http.Request) -> bool {
+        if self.app.url != "" && origin == self.app.url { return true }
+        let (scheme, host) = origin.split_once("://") or return false
+        return host == (raw.header("host") or "?")
+    }
+
+    /// Headers that every answer gets, a shorter form, and nothing at all if the visitor already has it
+    fn guarded(self, res: http.Response, raw: http.Request) -> http.Response {
+        let mut out = res.clone()
+        let mut add: Map<str, str> = ["X-Content-Type-Options": "nosniff", "Referrer-Policy": "strict-origin-when-cross-origin", "Cross-Origin-Opener-Policy": "same-origin", "Permissions-Policy": "camera=(), microphone=(), geolocation=()"]
+        if self.app.url.starts_with("https://") && !self.app.dev { add["Strict-Transport-Security"] = "max-age=31536000" }
+        if !self.app.frames { add["X-Frame-Options"] = "DENY" }
+        for k, v in add { if !out.headers.contains(k) { out.headers[k] = v } }
+        return out
+    }
+
+    /// Everything that is made by the program: the mark for browsers that have it already, gzip, and the headers for other sites
+    fn shared(self, res: http.Response, raw: http.Request) -> http.Response {
+        let mut out = res.clone()
+        let origin = raw.header("origin") or ""
+        for (base, sites) in self.app.cors {
+            if origin != "" && under(raw.path, base) && (sites.contains("*") || sites.contains(origin)) {
+                out.headers["Access-Control-Allow-Origin"] = if sites.contains("*") { "*" } else { origin }
+                if !sites.contains("*") { out.headers["Access-Control-Allow-Credentials"] = "true" }
+                out.headers["Vary"] = join_vary(out.headers.get("Vary"), "Origin")
+                break
+            }
+        }
+        if raw.method == "GET" && out.status == 200 && !out.headers.contains("Set-Cookie") {
+            let mark = "W/\"{if out.data.is_empty() { hash.blake3(out.body) } else { hash.of(out.data, "blake3") }.slice(0, 20)}\""
+            out.headers["ETag"] = mark
+            if same_mark(raw.header("if-none-match"), mark) { return unchanged(out) }
+        }
+        if !out.data.is_empty() || out.body.byte_len() < 700 || !assets.is_text(out.headers.get("Content-Type") or "") { return out }
+        out.headers["Vary"] = join_vary(out.headers.get("Vary"), "Accept-Encoding")
+        if !accepts(raw, "gzip") { return out }
+        out.data = gzip.compress(out.body.to_bytes())
+        out.body = ""
+        out.headers["Content-Encoding"] = "gzip"
+        return out
+    }
+
+    /// A file from the static folder. /static/self.app.css and /self.app.css are the same file, the second form is for favicon.ico and the like.
+    fn static(self, raw: http.Request) -> http.Response? {
+        if self.app.dev && !raw.path.starts_with("/_web/") {
+            let fresh = assets.load(self.app.static) or return none
+            return self.static_from(fresh, raw)
+        }
+        return self.static_from(self.files, raw)
+    }
+    fn static_from(self, files: assets.Files, raw: http.Request) -> http.Response? {
+        let mut path = raw.path
+        let forever = files.hashed.contains(path)
+        if forever { path = files.hashed[path] } else if !files.all.contains(path) && !files.large.contains(path) { path = "/static{path}" }
+        if files.large.contains(path) {
+            let data = fs.read_bytes(files.large[path]) or return none
+            return part_of(http.Response(data: data, headers: ["Content-Type": assets.kind_of(path), "Cache-Control": "no-cache", "Accept-Ranges": "bytes"]), raw)
+        }
+        if !files.all.contains(path) { return none }
+        return asset(files.all[path], path, forever, raw)
+    }
+
+    // ---------------------------------------------------------------- who is asking
+
+    fn visitor(self, raw: http.Request) -> str {
+        if self.app.ip_header == "" { return "" }
+        // The last address was written by the proxy, those before it by anyone.
+        let all = (raw.header(self.app.ip_header) or "").split(",")
+        return all[all.len() - 1].trim()
+    }
+    fn language(self, raw: http.Request) -> str {
+        let have = self.app.languages.clone()
+        if let chosen = raw.cookies().get("lang") { if have.contains(chosen) { return chosen } }
+        for item in (raw.header("accept-language") or "").split(",").take(20) {
+            let name = item.split(";")[0].trim()
+            if have.contains(name) { return name }
+            if have.contains(name.slice(0, 2)) { return name.slice(0, 2) }
+        }
+        return have.first() or "en"
+    }
+    fn session_name(self) -> str => if self.app.dev { "session" } else { "__Host-session" }
+    fn open_session(self, raw: http.Request) -> Session {
+        let s = Session()
+        let sent = raw.cookies().get(self.session_name()) or return s
+        let text = crypto.decrypt(sent, self.key) or return s
+        let values: Map<str, json.Value> = json.parse(text) or return s
+        let until = if values.contains("_until") { values["_until"].to_float() or 0.0 } else { 0.0 }
+        if until < time.now() { return s }
+        s.values.set(values.clone())
+        // Somebody who comes often stays signed in.
+        if until - time.now() < float(self.app.session_days) * 43200.0 { s.changed.set(true) }
+        return s
+    }
+    /// The cookie for a session that changed
+    fn close_session(self, s: Session) -> str? {
+        if !s.changed.get() { return none }
+        let mut values = s.values.get()
+        values.remove("_until")
+        if values.is_empty() { return cookie(self.session_name(), "", 0, !self.app.dev) }
+        if !self.fixed { log.warn("web: app.secret is not set, so sessions end when the program is started again") }
+        let age = self.app.session_days * 86400
+        values["_until"] = json.Value.float(time.now() + float(age))
+        let text = crypto.encrypt(json.stringify(values), self.key) or ""
+        if text == "" {
+            log.error("web: the session could not be encrypted")
+            return none
+        }
+        if text.len() > 3800 {
+            log.error("web: the session is too large for a cookie. Keep only small things in it, such as the id of the user")
+            return none
+        }
+        return cookie(self.session_name(), text, age, !self.app.dev)
+    }
+    fn too_many(self, key: str, l: Limit) -> bool {
+        let now = time.clock()
+        return self.seen.with(mut m => {
+            if m.len() > 20000 { m.filter((k, v) => now - v.1 < 3600.0) }
+            let (count, since) = m.get(key) or (0, now)
+            let fresh = now - since >= float(l.seconds)
+            m[key] = if fresh { (1, now) } else { (count + 1, since) }
+            !fresh && count >= l.count
+        })
+    }
+    fn remembered(self, key: str) -> http.Response? {
+        let now = time.clock()
+        let found: List<http.Response> = self.kept.with(mut m => if m.contains(key) && m[key].until > now { [m[key].res.clone()] } else { [] })
+        if found.is_empty() { return none }
+        return found[0].clone()
+    }
+    fn remember(self, key: str, res: http.Response, seconds: int) {
+        let k = Kept(until: time.clock() + float(seconds), res: res.clone())
+        self.kept.with(mut m => {
+            if m.len() >= 1000 { m.clear() }
+            m[key] = k.clone()
+        })
+    }
+    /// Forgets the pages kept with '.cached', for example after something was changed.
+    fn forget(self) => self.kept.set([:])
+}
+
+fn asset(a: assets.Asset, path: str, forever: bool, raw: http.Request) -> http.Response {
+    let mark = "\"{a.hash}\""
+    let mut out = http.Response(headers: ["Content-Type": a.kind, "ETag": mark, "Cache-Control": if forever { "public, max-age=31536000, immutable" } else { "no-cache" }])
+    if a.kind == "image/svg+xml" { out.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:" }
+    if path == "/_web/rules.json" { out.headers["Content-Type"] = "application/speculationrules+json" }
+    if !a.packed.is_empty() || !a.brotli.is_empty() { out.headers["Vary"] = "Accept-Encoding" }
+    if same_mark(raw.header("if-none-match"), mark) { return unchanged(out) }
+    if raw.header("range") != none {
+        out.headers["Accept-Ranges"] = "bytes"
+        out.data = a.data.clone()
+        return part_of(out, raw)
+    }
+    if !a.brotli.is_empty() && accepts(raw, "br") {
+        out.data = a.brotli.clone()
+        out.headers["Content-Encoding"] = "br"
+    } else if !a.packed.is_empty() && accepts(raw, "gzip") {
+        out.data = a.packed.clone()
+        out.headers["Content-Encoding"] = "gzip"
+    } else { out.data = a.data.clone() }
+    return out
+}
+
+struct Problem { title: str, status: int, detail: str }
+
+fn plain_text(body: str) -> http.Response => http.Response(body: body, headers: ["Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache"])
+fn encoded(path: str) -> str => path.split("/").map(p => url.encode(p)).join("/")
+fn http_name(status: int) -> str => match status {
+    400 => "Bad Request"
+    401 => "Unauthorized"
+    403 => "Forbidden"
+    404 => "Not Found"
+    405 => "Method Not Allowed"
+    409 => "Conflict"
+    422 => "Unprocessable Content"
+    429 => "Too Many Requests"
+    500 => "Internal Server Error"
+    _ => "Error"
+}
+fn cookie(name: str, value: str, age: int?, secure: bool) -> str {
+    if !re.matches(r"^[A-Za-z0-9_.-]+$", name) { stop("web: '{name}' cannot be the name of a cookie") }
+    let keep = if let a = age { "; Max-Age={a}" } else { "" }
+    return "{name}={url.encode(value)}; Path=/; HttpOnly; SameSite=Lax{keep}{if secure { "; Secure" } else { "" }}"
+}
+fn same_mark(sent: str?, mark: str) -> bool {
+    let all = sent or return false
+    return all.trim() == "*" || all.split(",").any(m => m.trim().remove_prefix("W/") == mark.remove_prefix("W/"))
+}
+fn unchanged(res: http.Response) -> http.Response {
+    let mut headers = res.headers.clone()
+    headers.remove("Content-Type")
+    return http.Response(status: 304, headers: headers)
+}
+fn join_vary(now: str?, more: str) -> str => if let n = now { if n.contains(more) { n } else { "{n}, {more}" } } else { more }
+fn accepts(raw: http.Request, name: str) -> bool {
+    for item in (raw.header("accept-encoding") or "").split(",") {
+        let words = item.replace(" ", "").split(";")
+        if words[0] == name { return (words.get(1) or "q=1") != "q=0" }
+    }
+    return false
+}
+/// Is Markdown wanted more than html? Browsers never name it.
+fn prefers_markdown(accept: str) -> bool {
+    if !accept.contains("text/markdown") { return false }
+    let mut md = 0.0
+    let mut other = 0.0
+    for item in accept.split(",") {
+        let words = item.replace(" ", "").split(";")
+        let q = (words.get(1) or "q=1").remove_prefix("q=").to_float() or 1.0
+        if words[0] == "text/markdown" { md = q }
+        if words[0] == "text/html" { other = q }
+    }
+    return md > 0.0 && md >= other
+}
+/// The wanted part of a file, video players ask for parts
+fn part_of(res: http.Response, raw: http.Request) -> http.Response {
+    let m = re.find(r"^bytes=(\d*)-(\d*)$", raw.header("range") or "") or return res.clone()
+    let size = res.data.len()
+    let mut from = m.groups[0].to_int() or -1
+    let mut to = m.groups[1].to_int() or size - 1
+    if from < 0 {
+        // "-500" are the last 500 bytes.
+        if m.groups[1] == "" { return res.clone() }
+        from = math.max(0, size - to)
+        to = size - 1
+    }
+    to = math.min(to, size - 1)
+    let mut out = res.clone()
+    if from > to {
+        out.data = []
+        out.status = 416
+        out.headers["Content-Range"] = "bytes */{size}"
+        return out
+    }
+    out.data = out.data.slice(from, to + 1)
+    out.status = 206
+    out.headers["Content-Range"] = "bytes {from}-{to}/{size}"
+    return out
+}
+/// When something in these folders was changed last
+fn newest(dirs: List<str>) -> float {
+    let mut last = 0.0
+    for d in dirs {
+        if !fs.is_dir(d) { continue }
+        for f in fs.walk(d) or [] { if let info = info_of(f) { last = math.max(last, info) } }
+    }
+    return last
+}
+fn info_of(f: str) -> float? {
+    let i = fs.info(f) or return none
+    return i.modified
+}

@@ -1,0 +1,5 @@
+import web
+
+let mut app = web.app("Hello", dev: true)
+app.get("/", req => web.text("Hello {req.query("name", "world")}!"))
+app.serve(8080)?

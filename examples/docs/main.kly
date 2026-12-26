@@ -1,0 +1,7 @@
+// A site made of Markdown files. The menu, the table of contents and the links between the pages come on their own.
+import web
+
+let mut app = web.app("Handbook", dev: true)
+app.about = "How we work"
+app.folder("/", "pages")?
+app.serve(8080)?

@@ -1,0 +1,4 @@
+<Nav>
+  <template if="user or none"><a href="/notes">Notes</a><Logout/></template>
+  <template else><a href="/login">{t("account.login")}</a><Button href="/signup">{t("account.signup")}</Button></template>
+</Nav>

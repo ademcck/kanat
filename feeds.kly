@@ -1,0 +1,57 @@
+// What machines read about a site: robots.txt, the sitemap, llms.txt and the feed.
+pub struct Item { path: str, title: str, about: str, section: str, date: str }
+
+pub fn robots(url: str, signals: str) -> str {
+    let mut out = ["User-agent: *"]
+    if signals != "" { out.push("Content-Signal: {signals}") }
+    out.push("Allow: /")
+    if url != "" { out.extend(["", "Sitemap: {url}/sitemap.xml"]) }
+    return "{out.join("\n")}\n"
+}
+
+pub fn sitemap(url: str, items: List<Item>) -> str {
+    let mut out = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"]
+    for i in items.take(50000) {
+        let date = if i.date == "" { "" } else { "<lastmod>{xml.escape(i.date)}</lastmod>" }
+        out.push("<url><loc>{xml.escape("{url}{i.path}")}</loc>{date}</url>")
+    }
+    out.push("</urlset>\n")
+    return out.join("\n")
+}
+
+/// The address of the Markdown form of a page
+pub fn markdown_path(path: str) -> str => if path == "/" { "/index.md" } else { "{path.trim_end("/")}.md" }
+
+/// See https://llmstxt.org
+pub fn llms(name: str, about: str, url: str, items: List<Item>, tools: bool) -> str {
+    let mut out = ["# {name}", ""]
+    if about != "" { out.extend(["> {about}", ""]) }
+    out.push("Every page is also there as Markdown: add .md to its address, or ask with the header Accept: text/markdown. All of them in one file: {url}/llms-full.txt")
+    if tools { out.push("Tools for AI models (Model Context Protocol): {url}/mcp") }
+    let mut section = "\n"
+    for i in items {
+        if i.section != section {
+            section = i.section
+            out.extend(["", "## {if section == "" { "Pages" } else { section }}", ""])
+        }
+        out.push("- [{i.title}]({url}{markdown_path(i.path)}){if i.about == "" { "" } else { ": {i.about}" }}")
+    }
+    return "{out.join("\n")}\n"
+}
+
+/// An Atom feed of the items with a date, the newest first
+pub fn atom(name: str, about: str, url: str, items: List<Item>) -> str {
+    let dated = items.filter(i => i.date != "").sorted_by(i => i.date, down: true).take(50)
+    let newest = if dated.is_empty() { "1970-01-01T00:00:00Z" } else { moment(dated[0].date) }
+    let mut out = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "<feed xmlns=\"http://www.w3.org/2005/Atom\">", "<title>{xml.escape(name)}</title>", "<subtitle>{xml.escape(about)}</subtitle>", "<id>{xml.escape(url)}/</id>", "<link href=\"{xml.escape(url)}/\"/>", "<link rel=\"self\" href=\"{xml.escape(url)}/feed.xml\"/>", "<updated>{newest}</updated>", "<author><name>{xml.escape(name)}</name></author>"]
+    for i in dated {
+        let link = xml.escape("{url}{i.path}")
+        out.push("<entry><title>{xml.escape(i.title)}</title><id>{link}</id><link href=\"{link}\"/><updated>{moment(i.date)}</updated><summary>{xml.escape(i.about)}</summary></entry>")
+    }
+    out.push("</feed>\n")
+    return out.join("\n")
+}
+fn moment(text: str) -> str {
+    let d = date.parse(text) or return "1970-01-01T00:00:00Z"
+    return d.iso()
+}

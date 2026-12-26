@@ -1,0 +1,104 @@
+// Static files: they are read once, get a name with their hash, and are kept packed.
+import kit
+
+pub struct Asset {
+    kind: str
+    data: List<byte>
+    /// Made once with gzip. Empty if it does not get smaller.
+    packed: List<byte>
+    /// A file such as app.css.br next to app.css, if there is one
+    brotli: List<byte>
+    hash: str
+    /// The address with the hash. What is behind it never changes, so browsers keep it for good.
+    name: str
+}
+
+pub struct Files {
+    /// By address: "/static/app.css"
+    all: Map<str, Asset> = [:]
+    /// From the name with the hash to the address
+    hashed: Map<str, str> = [:]
+    /// Files too large for memory, by address
+    large: Map<str, str> = [:]
+
+    fn names(self) -> Map<str, str> {
+        let mut out: Map<str, str> = [:]
+        for k, a in self.all { out[k] = a.name }
+        return out
+    }
+    fn add(mut self, address: str, data: List<byte>, brotli: List<byte> = []) {
+        let kind = kind_of(address)
+        let mark = hash.of(data).slice(0, 10)
+        let dot = address.last_index_of(".") or address.len()
+        let name = "{address.slice(0, dot)}.{mark}{address.slice(dot)}"
+        let mut packed: List<byte> = []
+        if is_text(kind) && data.len() > 300 {
+            let small = gzip.compress(data)
+            if small.len() < data.len() { packed = small }
+        }
+        self.hashed[name] = address
+        self.all[address] = Asset(kind: kind, data: data.clone(), packed: packed, brotli: brotli.clone(), hash: mark, name: name)
+    }
+}
+
+const LARGE = 4_000_000
+
+pub fn is_text(kind: str) -> bool => kind.starts_with("text/") || kind.contains("json") || kind.contains("javascript") || kind.contains("xml") || kind.contains("wasm")
+
+pub fn kind_of(name: str) -> str => match path.extension(name).trim_start(".").to_lower("en") {
+    "html" => "text/html; charset=utf-8"
+    "css" => "text/css; charset=utf-8"
+    "js" | "mjs" => "text/javascript; charset=utf-8"
+    "json" | "map" => "application/json"
+    "webmanifest" => "application/manifest+json"
+    "txt" => "text/plain; charset=utf-8"
+    "md" => "text/markdown; charset=utf-8"
+    "xml" => "application/xml"
+    "svg" => "image/svg+xml"
+    "png" => "image/png"
+    "jpg" | "jpeg" => "image/jpeg"
+    "gif" => "image/gif"
+    "webp" => "image/webp"
+    "avif" => "image/avif"
+    "ico" => "image/x-icon"
+    "woff2" => "font/woff2"
+    "woff" => "font/woff"
+    "ttf" => "font/ttf"
+    "mp4" => "video/mp4"
+    "webm" => "video/webm"
+    "mp3" => "audio/mpeg"
+    "pdf" => "application/pdf"
+    "wasm" => "application/wasm"
+    "zip" => "application/zip"
+    "vtt" => "text/vtt; charset=utf-8"
+    _ => "application/octet-stream"
+}
+
+/// Reads the folder. Addresses inside css files get the names with the hash too.
+pub fn load(dir: str) -> Files! {
+    let mut out = Files()
+    for name, text in kit.files() { out.add("/_web/{name}", text.to_bytes()) }
+    if !fs.is_dir(dir) { return out }
+    let mut late: List<(str, str)> = []
+    for f in fs.walk(dir)?.sorted() {
+        let short = path.relative(f, dir).replace("\\", "/")
+        // Files such as .env are never shown.
+        if short.split("/").any(p => p.starts_with(".")) || fs.is_dir(f) { continue }
+        if short.ends_with(".br") && fs.exists(f.remove_suffix(".br")) { continue }
+        let address = "/static/{short}"
+        if fs.size(f)? > LARGE { out.large[address] = f } else if short.ends_with(".css") { late.push((address, f)) } else { out.add(address, fs.read_bytes(f)?, beside(f)) }
+    }
+    for item in late {
+        let names = out.names()
+        let base = path.parent(item.0)
+        let before = fs.read(item.1)?
+        let text = re.replace_with(r"""url\(\s*["']?([^"')]+)["']?\s*\)""", before, m => {
+            let link = m.groups[0]
+            let whole = if link.starts_with("/") { link } else { path.normalize("{base}/{link}").replace("\\", "/") }
+            return if names.contains(whole) { "url(\"{names[whole]}\")" } else { m.text }
+        })
+        out.add(item.0, text.to_bytes(), if text == before { beside(item.1) } else { [] })
+    }
+    return out
+}
+fn beside(f: str) -> List<byte> => if fs.is_file("{f}.br") { fs.read_bytes("{f}.br") or [] } else { [] }

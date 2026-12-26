@@ -1,0 +1,263 @@
+// Run it in this folder: kolay test main.kly
+import web
+import web.accounts
+import web.data
+import web.markdown
+import web.render
+import web.template
+
+struct Note { id: int, text: str }
+
+fn site() -> web.Site! {
+    let mut app = web.app("Notes")
+    app.about = "Small notes"
+    app.secret = "0123456789012345678901234567890123456789"
+    app.languages = ["en", "tr"]
+    app.url = "https://n.example"
+    app.log = false
+    app.ip_header = "x-forwarded-for"
+    app.limit("/limited", 2)
+    let notes: Shared<List<Note>> = Shared([Note(id: 1, text: "a <b>")])
+    app.get("/", req => web.page("home").with("name", req.query("name", "you")).with("notes", notes.get()))
+    app.post("/notes", req => {
+        let form = req.check(["text": "required max:20"])
+        if !form.is_ok() { return web.data(form.errors, 422) }
+        notes.with(mut l => l.push(Note(id: l.len() + 1, text: form.get("text"))))
+        req.session.flash("Saved")
+        return web.redirect("/")
+    })
+    app.get("/notes/new", req => web.text("new"))
+    app.get("/notes/:id", req => {
+        let id = req.id()?
+        let all = notes.get()
+        let i = all.position(n => n.id == id) or return web.not_found()
+        return web.data(all[i])
+    })
+    app.get("/files/*path", req => web.text(req.param("path")))
+    app.get("/limited", req => web.text("ok"))
+    app.get("/boom", req => { fail "secret detail" })
+    app.get("/kept", req => web.page("home").with("name", crypto.token(4)).with("notes", notes.get()).cached(60))
+    app.get("/api/shared", req => web.data([1]))
+    app.post("/api/shared", req => web.data([2]))
+    app.share("/api", ["https://friend.example"])
+    app.before(req => if req.path == "/closed" { web.redirect("/login") } else { none })
+    app.after((req, res) => res.with_header("X-After", "yes"))
+    app.folder("/learn", "pages")?
+    app.tool("add", "Adds two", ["a:int": "one", "b:int?": "two"], c => "{c.int("a") + c.int("b", 1)}")
+    return app.ready()?
+}
+fn head(r: http.Response, name: str) -> str => r.headers.get(name) or ""
+fn body(r: http.Response) -> str => if r.data.is_empty() { r.body } else { r.data.to_text() or "binary" }
+fn show(text: str) -> str! {
+    let mut v = render.Views()
+    v.own["p"] = template.read("p.html", text)?
+    v.own["card"] = template.read("card.html", r"""<div class="card {kind or "x"}" {..rest}><h2>{title}</h2><slot>empty</slot><footer if="slots.foot"><slot name="foot"/></footer></div>""")?
+    let users: List<Map<str, json.Value>> = [["name": json.value("Ada <b>"), "age": json.value(36), "link": json.value("javascript:alert(1)")], ["name": json.value("Bob"), "age": json.value(5), "link": json.value("/x?a=1&b=2")]]
+    return render.show(v, "p", ["users": json.value(users), "title": json.value("T&T"), "on": json.value(true), "off": json.value(false)], ["path": json.value("/")], "en")?.html
+}
+fn same(text: str, want: str) {
+    let got = "{show(text)}"
+    if got != want { stop("{text}\n  gave   {got}\n  wanted {want}") }
+}
+fn wrong(text: str, part: str) {
+    let got = "{show(text)}"
+    if !got.contains(part) || !got.starts_with("error") { stop("{text}\n  gave {got}\n  it should have failed with: {part}") }
+}
+
+test "templates" {
+    same(r"<h1>{title}</h1>", "<h1>T&amp;T</h1>")
+    same(r"""<li for="i, u in users" if="u.age > 10" class="a {if i == 0 { 'first' }}">{i}: {u.name}</li>""", "<li class=\"a first\">0: Ada &lt;b&gt;</li>")
+    same(r"""<a for="u in users" href="{u.link}" disabled="{off}" hidden="{on}">x</a>""", "<a href=\"#\" hidden>x</a><a href=\"/x?a=1&amp;b=2\" hidden>x</a>")
+    same(r"""<Card title="Hi {title}" id="q"><p>1</p><b slot="foot">F</b></Card><Card title="a" kind="k"/>""", "<div class=\"card x\" id=\"q\"><h2>Hi T&amp;T</h2><p>1</p><footer><b>F</b></footer></div><div class=\"card k\"><h2>a</h2>empty</div>")
+    same(r"""<p if="off">1</p> <p else-if="users.len() == 2">2</p><p else>3</p>""", "<p>2</p>")
+    same(r"""<style>a{color:red}</style>\{x} {} { a }""", "<style>a\{color:red}</style>\{x} \{} \{ a }")
+    same(r"""<script json="{title}"></script>""", "<script type=\"application/json\">\"T&T\"</script>")
+    same(r"""<label for="f-{title}">a</label><input required><br/><pre raw><b>{x}</b></pre>""", "<label for=\"f-T&amp;T\">a</label><input required><br><pre>&lt;b&gt;\{x}&lt;/b&gt;</pre>")
+    same(r"""{1 + 2 * 3} {(1 + 2) * 3} {7 / 2} {7.0 / 2} {nope or 'z'} {title == 'T&T' && !off} {"<{title}>"} {-1 + 2}""", "7 9 3 3.5 z true &lt;T&amp;T&gt; 1")
+    same(r"""{raw('<b>')} {title.to_lower()} {users.len()} {1234567.group('.')} {'2026-12-26'.date('%d.%m.%Y')}""", "<b> t&amp;t 2 1.234.567 26.12.2026")
+}
+test "mistakes in templates name the place" {
+    wrong("a\n\{titel}", "p.html:2: there is no 'titel'")
+    wrong("<div>\n<p>\n</div>", "p.html:3: </div> does not fit, <p> from line 2")
+    wrong("<Foo/>", "there is no component <Foo>")
+    wrong(r"<p onclick='a({title})'>x</p>", "runs as code")
+    wrong(r"{users}", "a list cannot be shown")
+    wrong(r"{title +}", "was not expected")
+    wrong(r"<div>", "is not closed")
+    wrong(r"<p else>x</p>", "needs an element with 'if'")
+}
+test "dangerous links" {
+    for l in ["javascript:x", " JavaScript:x", "java\nscript:x", "vbscript:x", "data:text/html,x", "\tjavascript:x"] { assert(render.safe_link(l) == "#") }
+    for l in ["/a:b", "https://a.b", "mailto:a@b.c", "#x", "?a=javascript:1", "a/b:c"] { assert(render.safe_link(l) == l) }
+}
+test "pages and routes" {
+    let s = site()?
+    let r = s.ask("GET", "/?name=<i>")
+    assert(r.status == 200 && r.body.contains("Hi &lt;i&gt;") && r.body.contains("a &lt;b&gt;"))
+    assert(head(r, "X-After") == "yes")
+    assert(s.ask("GET", "/notes/new").body == "new")
+    assert(s.ask("GET", "/notes/1").body == "\{\"id\":1,\"text\":\"a <b>\"}")
+    assert(s.ask("GET", "/notes/7").status == 404)
+    assert(s.ask("GET", "/notes/x").status == 404)
+    assert(s.ask("GET", "/files/a/b.txt").body == "a/b.txt")
+    let slash = s.ask("GET", "/notes/new/?a=1")
+    assert(slash.status == 308 && head(slash, "Location") == "/notes/new?a=1")
+    let not_allowed = s.ask("PUT", "/notes")
+    assert(not_allowed.status == 405 && head(not_allowed, "Allow") == "POST")
+    assert(head(s.ask("GET", "/closed"), "Location") == "/login")
+    let boom = s.ask("GET", "/boom")
+    assert(boom.status == 500 && !boom.body.contains("secret detail"))
+    assert(s.ask("GET", "/api/none", headers: ["accept": "application/json"]).body.contains("\"status\":404"))
+}
+test "forms and sessions" {
+    let s = site()?
+    assert(s.ask("POST", "/notes", form: ["text": ""]).status == 422)
+    let r = s.ask("POST", "/notes", form: ["text": "Çay & kahve"])
+    let line = head(r, "Set-Cookie")
+    assert(r.status == 303 && line.starts_with("__Host-session=") && line.contains("Secure") && line.contains("HttpOnly") && !line.contains("Saved"))
+    let cookie = line.split(";")[0]
+    let next = s.ask("GET", "/", headers: ["cookie": cookie])
+    assert(next.body.contains("Saved") && next.body.contains("Çay &amp; kahve"))
+    // The message is shown once, so the cookie goes away.
+    assert(head(next, "Set-Cookie").contains("Max-Age=0"))
+    let broken = s.ask("GET", "/", headers: ["cookie": cookie.replace("session=", "session=A")])
+    assert(!broken.body.contains("Saved"))
+}
+test "other sites cannot send forms" {
+    let s = site()?
+    let form = ["text": "x"]
+    assert(s.ask("POST", "/notes", form: form, headers: ["sec-fetch-site": "cross-site"]).status == 403)
+    assert(s.ask("POST", "/notes", form: form, headers: ["sec-fetch-site": "same-site"]).status == 403)
+    assert(s.ask("POST", "/notes", form: form, headers: ["origin": "https://evil.example"]).status == 403)
+    assert(s.ask("POST", "/notes", form: form, headers: ["origin": "null"]).status == 403)
+    assert(s.ask("POST", "/notes", form: form, headers: ["sec-fetch-site": "same-origin", "origin": "https://n.example"]).status == 303)
+    assert(s.ask("POST", "/notes", form: form, headers: ["origin": "http://localhost"]).status == 303)
+    // An address that was shared on purpose
+    let r = s.ask("POST", "/api/shared", headers: ["sec-fetch-site": "cross-site", "origin": "https://friend.example"])
+    assert(r.status == 200 && head(r, "Access-Control-Allow-Origin") == "https://friend.example")
+    assert(s.ask("POST", "/api/shared", headers: ["sec-fetch-site": "cross-site", "origin": "https://evil.example"]).status == 403)
+    assert(s.ask("OPTIONS", "/api/shared", headers: ["origin": "https://friend.example"]).status == 204)
+}
+test "headers" {
+    let s = site()?
+    let r = s.ask("GET", "/")
+    let csp = head(r, "Content-Security-Policy")
+    assert(csp.contains("script-src 'self' 'sha256-") && csp.contains("frame-ancestors 'none'") && !csp.contains("script-src 'self' 'unsafe"))
+    assert(head(r, "X-Content-Type-Options") == "nosniff" && head(r, "Strict-Transport-Security") != "")
+    let again = s.ask("GET", "/", headers: ["if-none-match": head(r, "ETag")])
+    assert(again.status == 304 && again.body == "")
+    let big = s.ask("GET", "/learn", headers: ["accept-encoding": "br, gzip"])
+    assert(head(big, "Content-Encoding") == "gzip" && (gzip.decompress(big.data)?.to_text()?).contains("<strong>world</strong>"))
+    assert(s.ask("GET", "/kept").body == s.ask("GET", "/kept").body)
+    assert(s.ask("GET", "/limited", headers: ["x-forwarded-for": "1.1.1.1"]).status == 200)
+    assert(s.ask("GET", "/limited", headers: ["x-forwarded-for": "9.9.9.9, 1.1.1.1"]).status == 200)
+    assert(s.ask("GET", "/limited", headers: ["x-forwarded-for": "8.8.8.8, 1.1.1.1"]).status == 429)
+    assert(s.ask("GET", "/limited", headers: ["x-forwarded-for": "2.2.2.2"]).status == 200)
+}
+test "static files" {
+    let s = site()?
+    let page = s.ask("GET", "/").body
+    let name = (re.find(r"/static/app\.[0-9a-f]{10}\.css", page) or stop_with("no hash in the page")).text
+    let css = s.ask("GET", name, headers: ["accept-encoding": "gzip"])
+    assert(head(css, "Cache-Control").contains("immutable") && head(css, "Content-Encoding") == "gzip")
+    assert(re.matches(r"url\(./static/dot\.[0-9a-f]{10}\.svg.\)", gzip.decompress(css.data)?.to_text()?))
+    assert(body(s.ask("GET", "/favicon.ico")) == "icon\n")
+    assert(s.ask("GET", "/static/.hidden").status == 404 && s.ask("GET", "/.hidden").status == 404)
+    assert(s.ask("GET", "/static/../main.kly").status == 404)
+    let part = s.ask("GET", "/ten.txt", headers: ["range": "bytes=2-4"])
+    assert(part.status == 206 && body(part) == "234" && head(part, "Content-Range") == "bytes 2-4/11")
+    assert(s.ask("GET", "/ten.txt", headers: ["range": "bytes=99-"]).status == 416)
+}
+fn stop_with(text: str) -> re.Match {
+    stop(text)
+    return re.Match(text: "", start: 0, end: 0, groups: [], names: [:])
+}
+test "for machines" {
+    let s = site()?
+    let md = s.ask("GET", "/learn", headers: ["accept": "text/markdown, text/html;q=0.9"])
+    assert(head(md, "Content-Type").starts_with("text/markdown") && md.body == "# Start\n\nHello **world**\n")
+    assert(s.ask("GET", "/learn/next.md").body.contains("## Part"))
+    assert(s.ask("GET", "/index.md").body.starts_with("# Hi you\n\n- a \\<b>"))
+    assert(s.ask("GET", "/robots.txt").body.contains("Sitemap: https://n.example/sitemap.xml"))
+    assert(s.ask("GET", "/sitemap.xml").body.contains("<loc>https://n.example/learn/next</loc>"))
+    assert(s.ask("GET", "/llms.txt").body.contains("[Start](https://n.example/learn.md): Where to begin"))
+    assert(s.ask("GET", "/llms-full.txt").body.contains("More words"))
+    assert(s.ask("GET", "/feed.xml").body.contains("<updated>2026-12-01T00:00:00"))
+}
+fn call(s: web.Site, method: str, params: str, name: str = "", modern: bool = true) -> http.Response {
+    if !modern { return s.ask("POST", "/mcp", body: "\{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"{method}\",\"params\":{params}}") }
+    let meta = "\"_meta\":\{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}"
+    let all = if params == r"{}" { "\{{meta}}" } else { "{params.slice(0, params.len() - 1)},{meta}}" }
+    return s.ask("POST", "/mcp", body: "\{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"{method}\",\"params\":{all}}", headers: ["mcp-protocol-version": "2026-07-28", "mcp-method": method, "mcp-name": name])
+}
+test "tools for AI models" {
+    let s = site()?
+    let found: json.Value = json.parse(call(s, "server/discover", r"{}").body)?
+    assert(found.get("result.supportedVersions.0").to_text() == "2026-07-28" && found.get("result.resultType").to_text() == "complete")
+    let list: json.Value = json.parse(call(s, "tools/list", r"{}").body)?
+    assert(list.get("result.tools").to_list().len() == 3 && list.get("result.tools.0.inputSchema.properties.a.type").to_text() == "integer")
+    let sum: json.Value = json.parse(call(s, "tools/call", r"""{"name":"add","arguments":{"a":4}}""", "add").body)?
+    assert(sum.get("result.content.0.text").to_text() == "5")
+    assert(call(s, "tools/call", r"""{"name":"read_page","arguments":{"path":"/learn"}}""", "read_page").body.contains("Hello **world**"))
+    assert(call(s, "tools/call", r"""{"name":"find_pages","arguments":{"words":"more"}}""", "find_pages").body.contains("/learn/next"))
+    assert(call(s, "tools/call", r"""{"name":"add","arguments":{}}""", "add").body.contains("missing: a"))
+    let mixed = call(s, "tools/call", r"""{"name":"add","arguments":{"a":4}}""", "other")
+    assert(mixed.status == 400 && mixed.body.contains("-32020"))
+    assert(call(s, "nothing", r"{}").status == 404)
+    // Older models begin with 'initialize'.
+    assert(call(s, "initialize", r"""{"protocolVersion":"2025-06-18"}""", modern: false).body.contains("\"protocolVersion\":\"2025-06-18\""))
+    assert(call(s, "tools/call", r"""{"name":"add","arguments":{"a":1,"b":2}}""", modern: false).body.contains("\"text\":\"3\""))
+    assert(s.ask("GET", "/mcp").status == 405)
+    assert(s.ask("POST", "/mcp", body: r"{}", headers: ["origin": "https://evil.example"]).status == 403)
+}
+test "markdown" {
+    let d = markdown.read("# A *b*\n\n- x\n  - y\n\n| a | b |\n|---|--:|\n| 1 | `2|3` |\n\n```js\n<x>\n```\n\n[l](javascript:x) <script>\n\n## A b\n")
+    assert(d.html.contains("<h1 id=\"a-b\">A <em>b</em></h1>") && d.html.contains("<h2 id=\"a-b-1\">"))
+    assert(d.html.contains("<li>x\n<ul>\n<li>y</li>") && d.html.contains("<code>2|3</code>") && d.html.contains("&lt;x&gt;"))
+    assert(d.html.contains("href=\"#\"") && d.html.contains("&lt;script&gt;"))
+    assert(d.toc.len() == 2 && d.title == "A b")
+    // Reading what was written gives the same page.
+    let text = "# T\n\nA **b** `c`\n\n1. x\n2. y\n\n> q\n\n```kolay\nlet a = \"<b>\"\n```\n"
+    assert(markdown.from_html(markdown.read(text).html) == text)
+}
+test "accounts" {
+    let db = sqlite.open(":memory:")?
+    let users = accounts.open(db, home: "/home")?
+    let mut app = web.app("A")
+    app.log = false
+    app.secret = crypto.token()
+    app.languages = ["en", "tr"]
+    users.add(mut app)
+    app.before(req => users.need(req)?, path: "/home")
+    app.before(req => users.need(req, role: "admin")?, path: "/admin")
+    app.get("/home", req => web.text(req.get("user").get("email").to_text() or ""))
+    app.get("/admin", req => web.text("secret"))
+    let s = app.ready()?
+    assert(head(s.ask("GET", "/home"), "Location") == "/login?next=%2Fhome")
+    assert(s.ask("POST", "/signup", form: ["email": "a@b.co", "password": "short"]).body.contains("At least 8 characters"))
+    let made = s.ask("POST", "/signup", form: ["email": "A@b.co", "password": "long enough"])
+    let cookie = head(made, "Set-Cookie").split(";")[0]
+    assert(made.status == 303 && s.ask("GET", "/home", headers: ["cookie": cookie]).body == "a@b.co")
+    assert(s.ask("GET", "/admin", headers: ["cookie": cookie]).status == 403)
+    assert(s.ask("POST", "/signup", form: ["email": "a@b.co", "password": "long enough"], headers: ["accept-language": "tr-TR,tr;q=0.9"]).body.contains("zaten var"))
+    // Only addresses of this site are accepted after signing in.
+    assert(head(s.ask("POST", "/login?next=//evil.example", form: ["email": "a@b.co", "password": "long enough"]), "Location") == "/home")
+    users.sign_out_everywhere(1)?
+    assert(s.ask("GET", "/home", headers: ["cookie": cookie]).status == 303)
+    let token = users.forgotten("a@b.co")? or ""
+    assert(users.recover(token, "another one")? == 1)
+    assert("{users.recover(token, "another one")}".starts_with("error"))
+    assert(s.ask("POST", "/login", form: ["email": "a@b.co", "password": "long enough"]).status == 422)
+    assert(s.ask("POST", "/login", form: ["email": "a@b.co", "password": "another one"]).status == 303)
+    for i in 0..10 { s.ask("POST", "/login", form: ["email": "x@b.co", "password": "no"]) }
+    assert(s.ask("POST", "/login", form: ["email": "x@b.co", "password": "no"]).body.contains("Too many attempts"))
+}
+test "migrations" {
+    let db = sqlite.open(":memory:")?
+    let first = "create table a (x int)"
+    assert(data.migrate(db, [first])? == 1)
+    assert(data.migrate(db, [first, "alter table a add column y int"])? == 1)
+    assert("{data.migrate(db, ["create table b (x int)", "alter table a add column y int"])}".contains("was changed"))
+    assert("{data.migrate(db, [first, "alter table a add column y int", "create table c (z int); nonsense"])}".contains("step 3"))
+    assert(!db.tables()?.contains("c"))
+}

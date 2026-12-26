@@ -1,0 +1,183 @@
+// Accounts with an email address and a password: signing up, signing in and out, and pages that need it.
+//
+//     let users = accounts.open(db)?
+//     users.add(mut app)                                    // /login, /signup and /logout with ready pages
+//     app.before(req => users.need(req)?, path: "/notes")   // only for people who are signed in
+//     let me = users.current(req)?                          // none if nobody is signed in
+import lib
+import data
+import forms
+
+pub struct User { id: int, email: str, name: str, role: str, created: str }
+struct Secret { id: int, password: str, epoch: int }
+
+pub struct Accounts {
+    db: sqlite.Db
+    tries: Shared<Map<str, (int, float)>> = Shared([:])
+    /// Compared when the address is unknown, so that the answer takes equally long
+    nobody: str
+    /// Where to go after signing in
+    home: str = "/"
+    /// May visitors make an account?
+    signup: bool = true
+
+    /// The one who is signed in
+    fn current(self, req: lib.Req) -> User?! {
+        let id = req.session.get("_user").to_int() or return none
+        let epoch = req.session.get("_epoch").to_int() or -1
+        let user: User? = self.db.one("select id, email, name, role, created from users where id = {id} and epoch = {epoch}")?
+        return user
+    }
+    /// For app.before: sends visitors who are not signed in to /login, and brings them back afterwards. With 'role' it also needs that role.
+    /// Templates can use \{user.name} after it.
+    fn need(self, req: lib.Req, role: str = "") -> lib.Res?! {
+        let found = self.current(req)?
+        if found == none {
+            if req.wants_json() { return lib.error(401) }
+            let back = if req.method == "GET" { "?next={url.encode(req.path)}" } else { "" }
+            return lib.redirect("/login{back}")
+        }
+        let user = found or return none
+        if role != "" && user.role != role { return lib.error(403) }
+        req.set("user", user)
+        return none
+    }
+    /// For app.before: lets everybody pass, but templates know the user if there is one.
+    fn know(self, req: lib.Req) -> lib.Res?! {
+        if let user = self.current(req)? { req.set("user", user) }
+        return none
+    }
+
+    /// Makes an account. It fails if there is one with this address.
+    fn create(self, email: str, password: str, name: str = "", role: str = "") -> int! {
+        if password.len() < 8 { fail "the password needs at least 8 characters" }
+        let address = email.trim().to_lower("en")
+        let taken: int = self.db.one("select count(*) from users where email = {address}")?
+        if taken > 0 { fail "taken" }
+        let secret = crypto.hash_password(password)
+        let now = date.utc().iso()
+        self.db.run("insert into users (email, name, password, role, created) values ({address}, {name}, {secret}, {role}, {now})")?
+        return self.db.one("select id from users where email = {address}")?
+    }
+    /// Is this the right password? Gives the id of the user. After 10 wrong ones it says no for 15 minutes.
+    fn check(self, req: lib.Req, email: str, password: str) -> int! {
+        let address = email.trim().to_lower("en")
+        // With the visitor's address in it, a stranger cannot lock somebody else out.
+        let key = "{req.ip} {address}"
+        let now = time.clock()
+        let blocked = self.tries.with(mut m => {
+            if m.len() > 20000 { m.filter((k, v) => now - v.1 < 900.0) }
+            let (count, since) = m.get(key) or (0, now)
+            let old = now - since > 900.0
+            m[key] = if old { (1, now) } else { (count + 1, since) }
+            !old && count >= 10
+        })
+        if blocked { fail "wait" }
+        let found: Secret? = self.db.one("select id, password, epoch from users where email = {address}")?
+        let right = crypto.check_password(password, if let s = found { s.password } else { self.nobody })
+        let s = found or fail "wrong"
+        if !right { fail "wrong" }
+        self.tries.with(mut m => { m.remove(key) })
+        return s.id
+    }
+    /// Signs somebody in. What was in the session before is forgotten.
+    fn sign_in(self, req: lib.Req, id: int) -> void! {
+        let epoch: int = self.db.one("select epoch from users where id = {id}")?
+        req.session.clear()
+        req.session.set("_user", id)
+        req.session.set("_epoch", epoch)
+    }
+    fn sign_out(self, req: lib.Req) => req.session.clear()
+    /// Signs the user out on every device.
+    fn sign_out_everywhere(self, id: int) -> void! {
+        self.db.run("update users set epoch = epoch + 1 where id = {id}")?
+    }
+    /// Sets a new password and signs the user out on every device.
+    fn set_password(self, id: int, password: str) -> void! {
+        if password.len() < 8 { fail "the password needs at least 8 characters" }
+        let secret = crypto.hash_password(password)
+        self.db.run("update users set password = {secret}, epoch = epoch + 1 where id = {id}")?
+        self.db.run("delete from resets where user = {id}")?
+    }
+    /// A secret for a link in a mail, for somebody who forgot the password. It works once, for an hour. None if there is no such user, say the same to the visitor in both cases.
+    fn forgotten(self, email: str) -> str?! {
+        let address = email.trim().to_lower("en")
+        let id: int? = self.db.one("select id from users where email = {address}")?
+        let user = id or return none
+        let token = crypto.token()
+        let mark = hash.sha256(token)
+        let until = time.now() + 3600.0
+        self.db.run("delete from resets where user = {user} or until < {time.now()}")?
+        self.db.run("insert into resets (hash, user, until) values ({mark}, {user}, {until})")?
+        return token
+    }
+    /// Sets the password with the secret from 'forgotten' and gives the id of the user.
+    fn recover(self, token: str, password: str) -> int! {
+        let mark = hash.sha256(token)
+        let now = time.now()
+        let id: int? = self.db.one("select user from resets where hash = {mark} and until > {now}")?
+        let user = id or fail "this link does not work any more"
+        self.set_password(user, password)?
+        return user
+    }
+
+    /// Adds /login, /signup and /logout. Their pages are the templates 'login' and 'signup', a file of the project with this name replaces them.
+    fn add(self, mut app: lib.App) {
+        let users = self
+        let open = self.signup
+        app.get("/login", req => lib.page("login").with("signup", open))
+        app.post("/login", req => {
+            let mut form = req.check(["email": "required", "password": "required password"])
+            if form.is_ok() {
+                match users.check(req, form.get("email"), form.get("password")) {
+                    ok(id) => {
+                        users.sign_in(req, id)?
+                        return lib.redirect(next_of(req, users.home))
+                    }
+                    err(e) => form.problem("password", say(req, if "{e}" == "wait" { "form.wait" } else { "form.wrong_login" }))
+                }
+            }
+            return lib.page("login", 422).with("form", form).with("signup", open)
+        })
+        app.post("/logout", req => {
+            users.sign_out(req)
+            return lib.redirect("/")
+        })
+        if !open { return }
+        app.get("/signup", req => lib.page("signup"))
+        app.post("/signup", req => {
+            let mut form = req.check(["name": "max:100", "email": "required email", "password": "required password min:8 max:200"])
+            if form.is_ok() {
+                match users.create(form.get("email"), form.get("password"), form.get("name")) {
+                    ok(id) => {
+                        users.sign_in(req, id)?
+                        return lib.redirect(users.home)
+                    }
+                    err(e) => {
+                        if "{e}" != "taken" { fail "{e}" }
+                        form.problem("email", say(req, "form.taken"))
+                    }
+                }
+            }
+            return lib.page("signup", 422).with("form", form)
+        })
+    }
+}
+fn say(req: lib.Req, key: str) -> str {
+    let texts = forms.texts()
+    let lang = req.lang.slice(0, 2)
+    return (if texts.contains(lang) { texts[lang].get(key) } else { texts["en"].get(key) }) or key
+}
+fn next_of(req: lib.Req, other: str) -> str {
+    let to = req.query("next")
+    return if lib.is_local(to) { to } else { other }
+}
+
+/// Makes the tables if they are missing.
+pub fn open(db: sqlite.Db, home: str = "/", signup: bool = true) -> Accounts! {
+    data.migrate(db, [
+        """create table users (id integer primary key, email text not null unique, name text not null default '', password text not null, role text not null default '', epoch int not null default 0, created text not null);
+        create table resets (hash text primary key, user int not null references users(id) on delete cascade, until real not null);"""
+    ], name: "accounts")?
+    return Accounts(db: db, nobody: crypto.hash_password(crypto.token()), home: home, signup: signup)
+}

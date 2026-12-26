@@ -1,0 +1,19 @@
+<Page title="Your notes" hidden>
+  <Menu slot="top"/>
+  <Section title="Your notes">
+    <form method="post" class="stack" data-swap="#list">
+      <Field name="text" label="A new note" type="textarea" required maxlength="500"/>
+      <Row><Button>Save</Button></Row>
+    </form>
+    <div id="list" class="stack" style="margin-top:2rem">
+      <Card for="n in notes">
+        <p>{n.text}</p>
+        <form slot="footer" class="row" method="post" action="/notes/{n.id}/delete" data-swap="#list">
+          <small>{n.at.date("%d.%m.%Y %H:%M")}</small>
+          <Button kind="quiet" aria-label="Delete this note">Delete</Button>
+        </form>
+      </Card>
+      <Empty if="!notes" title="Nothing here yet">Write your first note above.</Empty>
+    </div>
+  </Section>
+</Page>
