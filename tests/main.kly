@@ -41,11 +41,18 @@ fn site() -> kanat.Site! {
     app.post("/api/shared", req => kanat.data([2]))
     app.share("/api", ["https://friend.example"])
     app.before(req => if req.path == "/closed" { kanat.redirect("/login") } else { none })
+    app.get("/admin", req => kanat.text("the queue"))
+    app.post("/admin", req => kanat.text("approved"))
+    app.get("/admin/users", req => kanat.text("all users"))
+    app.get("/shops/:id/orders", req => kanat.text("the orders"))
+    app.before(req => kanat.error(403), path: "/admin/")
+    app.before(req => kanat.error(403), path: "/shops/:id/orders")
     app.after((req, res) => res.with_header("X-After", "yes"))
     app.folder("/learn", "pages")?
     app.tool("add", "Adds two", ["a:int": "one", "b:int?": "two"], c => "{c.int("a") + c.int("b", 1)}")
     return app.ready()?
 }
+fn need(fine: bool, what: str) { if !fine { stop(what) } }
 fn head(r: http.Response, name: str) -> str => r.headers.get(name) or ""
 fn body(r: http.Response) -> str => if r.data.is_empty() { r.body } else { r.data.to_text() or "binary" }
 fn show(text: str) -> str! {
@@ -170,7 +177,7 @@ test "static files" {
     assert(re.matches(r"url\(./static/dot\.[0-9a-f]{10}\.svg.\)", gzip.decompress(css.data)?.to_text()?))
     assert(body(s.ask("GET", "/favicon.ico")) == "icon\n")
     assert(s.ask("GET", "/static/.hidden").status == 404 && s.ask("GET", "/.hidden").status == 404)
-    assert(s.ask("GET", "/static/../main.kly").status == 404)
+    assert(s.ask("GET", "/static/../main.kly").status == 400)
     let part = s.ask("GET", "/ten.txt", headers: ["range": "bytes=2-4"])
     assert(part.status == 206 && body(part) == "234" && head(part, "Content-Range") == "bytes 2-4/11")
     assert(s.ask("GET", "/ten.txt", headers: ["range": "bytes=99-"]).status == 416)
@@ -267,4 +274,50 @@ test "migrations" {
     assert("{data.migrate(db, ["create table b (x int)", "alter table a add column y int"])}".contains("was changed"))
     assert("{data.migrate(db, [first, "alter table a add column y int", "create table c (z int); nonsense"])}".contains("step 3"))
     assert(!db.tables()?.contains("c"))
+}
+
+test "a check cannot be avoided with an unusual address" {
+    let s = site()?
+    let secret = ["the queue", "approved", "all users", "the orders"]
+    for path in ["/admin", "/shops/7/orders"] {
+        let (first, last) = (path.slice(1, 2), path.slice(2))
+        for way in [path, "/{path}", "//{path}", "{path}/", "{path}//", "/{path}//", "/%2F{path.slice(1)}", "/%2f%2F{path.slice(1)}", "{path}%2F", "{path}.md", "/{path}.md", "{path}/.md", "{path}.md/", "{path}//.md", "{path}?a=1", "/{path}?a=1", "/.{path}", "/x/..{path}", "/%2e{path}", "/x/%2e%2e{path}", "/%{if first == "a" { "61" } else { "73" }}{last}", "{path}%00", "{path}%0a", "/\\{path.slice(1)}", "{path.slice(1)}", "{path};a", "{path}%20"] {
+            for method in ["GET", "HEAD", "POST", "PUT", "OPTIONS", "get"] {
+                for accept in ["text/html", "text/markdown", "application/json"] {
+                    let r = s.ask(method, way, headers: ["accept": accept])
+                    need(!secret.any(w => body(r).contains(w)), "{method} {way} was open")
+                    need(r.status >= 300, "{method} {way} gave {r.status}")
+                }
+            }
+        }
+    }
+    for way in ["/admin/users", "/admin//users", "//admin/users", "/admin%2Fusers", "/admin/%2Fusers/", "/admin/./users"] {
+        need(!body(s.ask("GET", way)).contains("all users") && s.ask("GET", way).status >= 300, way)
+    }
+    assert(s.ask("POST", "//admin").status == 403 && s.ask("POST", "/%2Fadmin").status == 403)
+    // Tools read pages through the same door.
+    for way in ["/admin", "//admin", "/admin/", "/admin/.md", "/x/../admin", "admin", "//shops/7//orders"] {
+        need(!secret.any(w => call(s, "tools/call", json.stringify(["name": json.value("read_page"), "arguments": json.value(["path": way])]), "read_page").body.contains(w)), way)
+    }
+}
+
+test "one address for every page" {
+    let s = site()?
+    assert(head(s.ask("GET", "//notes//new/?a=1"), "Location") == "/notes/new?a=1")
+    assert(head(s.ask("GET", "//evil.example/"), "Location") == "" && s.ask("GET", "//evil.example").status == 404)
+    assert(s.ask("GET", "//").status == 308 && head(s.ask("GET", "//"), "Location") == "/")
+    assert(s.ask("GET", "/notes/new").body == "new")
+    assert(s.ask("GET", "/files/a/b%20c.txt").body == "a/b c.txt")
+    for way in ["/files/../x", "/files/%2e%2e/x", "/files/..%5Cx", "/files/a%00"] { need(s.ask("GET", way).status == 400, way) }
+    assert(s.ask("GET", "/files/a..b/.c").body == "a..b/.c")
+    // Files: the same ones as before, and never one that starts with a dot.
+    assert(s.ask("GET", "//static//app.css").status == 200)
+    for way in ["/static/.hidden", "//static/.hidden", "/static/%2Ehidden", "/.hidden", "/static/../main.kly", "/static/%2e%2e/main.kly", "/static//..//kolay.toml"] { need(s.ask("GET", way).status >= 400, way) }
+    // The limit counts every way to write the address.
+    let me = ["x-forwarded-for": "7.7.7.7"]
+    let mut last = 0
+    for way in ["/limited", "/limited.md", "/limited", "/limited"] { last = s.ask("GET", way, headers: me).status }
+    assert(last == 429 && s.ask("HEAD", "//limited", headers: me).status == 429)
+    // Other sites get the same answer too.
+    assert(s.ask("POST", "//api/shared", headers: ["origin": "https://evil.example"]).status == 403)
 }

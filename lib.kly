@@ -236,15 +236,17 @@ pub struct App {
     /// The same for any method.
     fn route(mut self, method: str, path: str, take run: fn(Req) -> Res!) {
         if !path.starts_with("/") { stop("kanat: the address '{path}' has to start with /") }
-        if self.routes.any(r => r.method == method && r.path == path) { stop("kanat: {method} {path} is there twice") }
-        self.routes.push(Route(method: method, path: path, parts: parts(path), run: run))
+        let short = tidy(path)
+        if self.routes.any(r => r.method == method && r.path == short) { stop("kanat: {method} {path} is there twice") }
+        self.routes.push(Route(method: method, path: short, parts: parts(short), run: run))
     }
-    /// Runs before the handlers of addresses that start with 'path'. If it gives an answer, the handler is not called: app.before(req => none)
-    fn before(mut self, take run: fn(Req) -> Res?!, path: str = "/") => self.hooks.push(Hook(path: path, run: run))
+    /// Runs before the handlers of 'path' and of everything under it. If it gives an answer, the handler is not called: app.before(req => none)
+    /// 'path' can have ':name' and '*rest' like an address: app.before(run, path: "/shops/:id/orders")
+    fn before(mut self, take run: fn(Req) -> Res?!, path: str = "/") => self.hooks.push(Hook(path: area(path), run: run))
     /// Runs after the handlers and can change the answer.
     fn after(mut self, take run: fn(Req, Res) -> Res) => self.afters.push(run)
     /// Allows a visitor only so many requests in this time. It needs 'ip_header'.
-    fn limit(mut self, path: str, count: int, seconds: int = 60) => self.limits.push(Limit(path: path, count: count, seconds: seconds))
+    fn limit(mut self, path: str, count: int, seconds: int = 60) => self.limits.push(Limit(path: area(path), count: count, seconds: seconds))
     /// Does something again and again while the server runs: app.every(3600.0, () => clean(db))
     fn every(mut self, seconds: float, take run: fn() -> void!) => self.jobs.push(Job(seconds: seconds, run: run))
     /// Adds a function for templates: app.filter("money", (x, args) => ...) is used as \{price.money()}
@@ -261,7 +263,7 @@ pub struct App {
         self.policy[what] = if now == "'none'" { from } else { "{now} {from}" }
     }
     /// Lets the pages of other sites use the addresses under 'path': app.share("/api", ["https://other.example"]). "*" means everybody, then cookies are not used.
-    fn share(mut self, path: str, sites: List<str>) => self.cors.push((path, sites.clone()))
+    fn share(mut self, path: str, sites: List<str>) => self.cors.push((area(path), sites.clone()))
     /// Gives AI models something they can do on this site. 'values' names what it needs: ["word": "What to look for", "most:int?": "How many"]. A '?' means that it may be missing.
     /// The tools are at /mcp, together with one for reading the pages of the site. 'changes' tells the model that this does more than looking.
     fn tool(mut self, name: str, about: str, values: Map<str, str>, take run: fn(Call) -> str!, changes: bool = false) => self.tools.push(Tool(info: mcp.tool(name, about, values, changes), run: run))
@@ -328,9 +330,28 @@ fn session_key(secret: str) -> str => base64.encode_bytes(bytes.from_hex(hash.hm
 fn parts(path: str) -> List<str> => path.strip("/").split("/")
 /// Fixed parts are tried before ':name', and '*rest' comes last.
 fn weight(parts: List<str>) -> str => parts.map(p => if p.starts_with("*") { "2" } else if p.starts_with(":") { "1" } else { "0" }).join("")
+/// The one way to write an address: "//notes/" is "/notes". Everything that looks at addresses gets this form, so a check and the handler behind it can never see two different ones.
+fn tidy(path: str) -> str {
+    if path.starts_with("/") && !path.contains("//") && (path == "/" || !path.ends_with("/")) { return path }
+    return "/{path.split("/").filter(p => p != "").join("/")}"
+}
+/// Browsers and proxies take "." and ".." out before they ask, and nobody needs a control character.
+fn is_odd(path: str) -> bool => path.chars().any(c => c.code() < 32 || c.code() == 127) || (path.contains(".") && path.replace("\\", "/").split("/").any(p => p == "." || p == ".."))
+/// The address of a rule. One that can never fit would leave pages open without a word.
+fn area(path: str) -> str {
+    if !path.starts_with("/") { stop("kanat: the address '{path}' has to start with /") }
+    return tidy(path)
+}
+/// Is 'path' the address 'base' or something under it? Both are tidy.
 fn under(path: str, base: str) -> bool {
-    let b = base.trim_end("/")
-    return path == b || path.starts_with("{b}/")
+    if base == "/" { return true }
+    if !base.contains(":") && !base.contains("*") { return path == base || path.starts_with("{base}/") }
+    let have = parts(path)
+    for i, want in parts(base) {
+        if want.starts_with("*") { return true }
+        if i >= have.len() || (want != have[i] && !want.starts_with(":")) { return false }
+    }
+    return true
 }
 fn fits(r: Route, have: List<str>) -> Map<str, str>? {
     let mut out: Map<str, str> = [:]
@@ -427,7 +448,7 @@ pub struct Site {
             content = url.query(form)
             all["content-type"] = "application/x-www-form-urlencoded"
         }
-        return self.answer(http.Request(method: method, path: path, params: params, headers: all, body: content, data: []))
+        return self.answer(http.Request(method: method, path: url.decode(path) or path, params: params, headers: all, body: content, data: []))
     }
 
     /// Answers a request. 'serve' does this for everything that comes in.
@@ -441,17 +462,20 @@ pub struct Site {
         return res
     }
 
-    fn whole(self, raw: http.Request) -> (http.Response, str) {
+    fn whole(self, sent: http.Request) -> (http.Response, str) {
+        let path = tidy(sent.path)
+        let mut raw = sent.clone()
+        raw.path = path
+        if is_odd(path) { return (self.guarded(http.Response(body: "error 400", status: 400, headers: ["Content-Type": "text/plain; charset=utf-8"]), raw), "") }
         if raw.method == "GET" { if let r = self.static(raw) { return (self.guarded(r, raw), "") } }
-        let path = raw.path
         // "/notes/" is "/notes".
-        if raw.method == "GET" && path.len() > 1 && path.ends_with("/") && self.route_for("GET", path) != none {
-            let short = "/{encoded(path.strip("/"))}"
+        if raw.method == "GET" && path != sent.path && self.route_for("GET", path) != none {
+            let short = encoded(path)
             return (http.Response(status: 308, headers: ["Location": if raw.params.is_empty() { short } else { "{short}?{url.query(raw.params)}" }]), "")
         }
         // "/notes.md" is "/notes" as Markdown, unless there is a page with this very name.
         if raw.method == "GET" && path.ends_with(".md") && !self.app.routes.any(r => r.path == path) {
-            let short = if path == "/index.md" { "/" } else { path.remove_suffix(".md") }
+            let short = if path == "/index.md" { "/" } else { tidy(path.remove_suffix(".md")) }
             if self.route_for("GET", short) != none {
                 let (res, note) = self.visit(raw, short, "md")
                 if res.status != 404 { return (res, note) }
@@ -493,7 +517,7 @@ pub struct Site {
         }
         let found = self.route_for(if req.method == "HEAD" { "GET" } else { req.method }, req.path)
         for h in self.app.hooks {
-            if h.path == "/" || under(req.path, h.path) {
+            if under(req.path, h.path) {
                 let run = h.run
                 if let r = run(req)? {
                     let changed = self.after(req, r)
@@ -502,7 +526,7 @@ pub struct Site {
             }
         }
         let (at, params) = found or return self.no_route(req, want)?
-        let key = "{want} {req.lang} {req.path} {url.query(req.raw.params)}"
+        let key = "{want} {req.lang} {encoded(req.path)} {url.query(req.raw.params)}"
         let open = req.method == "GET" && !self.app.dev
         if open { if let r = self.remembered(key) { return r } }
         let q = Req(method: req.method, path: req.path, raw: req.raw.clone(), params: params, lang: req.lang, ip: req.ip, session: req.session, shared: req.shared)

@@ -61,6 +61,8 @@ app.after((req, res) => res.with_header("X-Powered-By", "Kolay"))
 
 `before` gives an answer, or `none` to go on. With `req.set("name", value)` it can leave something for the handler (`req.get("name")`) and the templates (`{name}`).
 
+An address has one form everywhere: `//admin/` is `/admin` for checks, limits and handlers alike, and `req.path` is that form. `path:` can have `:name` and `*rest`, such as `/shops/:id/orders`. Addresses with `.` or `..` as a part are refused. Files in `static/` are open to everybody, `before` does not run for them.
+
 ## Answers
 
 | | |
@@ -307,6 +309,7 @@ The handler does not change. It answers with the whole page, and the browser tak
 | Changed or stolen cookies | Sessions are encrypted, and cookies are `HttpOnly`, `Secure` and `SameSite=Lax`. |
 | SQL injection | Kolay sends the values of a query separately. |
 | Being shown inside another site | Refused, unless `app.frames = true`. |
+| Going around a check with an unusual address | `//admin`, `/%2Fadmin` and `/admin.md` are checked like `/admin`. |
 | Too many requests | `app.limit("/login", 10, seconds: 60)`, see [Going live](#going-live). |
 
 If a page needs something from elsewhere, allow it: `app.allow("img-src", "https://pictures.example.com")`. For an API that other sites may call from the browser: `app.share("/api", ["https://other.example"])`.
