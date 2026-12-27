@@ -1,6 +1,16 @@
-# Kanat, a web framework for Kolay
+<div align="center">
 
-Build websites, apps and APIs in [Kolay](https://github.com/ademcck/kolaylang). One `kolay add`, no build step, no JavaScript tools.
+<img alt="" src="docs/images/logo.svg" width="112">
+
+# Kanat
+
+**A web framework for [Kolay](https://github.com/ademcck/kolaylang). One `kolay add`, no build step, no JavaScript tools.**
+
+*Kanat* means "wing" in Turkish.
+
+[Guide](docs/guide.md) · [Examples](examples) · [For AI tools](docs/llm.md)
+
+</div>
 
 ```
 import kanat
